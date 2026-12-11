@@ -169,12 +169,19 @@ def _delta_orders(rows, metric):
 def export_view(result, view):
     """Project only a server-computed subset of a newly recovered comparison."""
     groups = result.get('row_groups', [])
-    if (not isinstance(view, dict) or set(view) - {'sort'} != {'metric', 'group'}
+    if (not isinstance(view, dict) or set(view) - {'sort', 'query'} != {'metric', 'group'}
             or type(view['metric']) is not int or not 0 <= view['metric'] < len(groups)
             or not isinstance(view['group'], str)
             or view.get('sort', 'original') not in ('original', 'absolute', 'asc', 'desc')):
         raise WorkbenchError('invalid_view', '请重新选择指标、变化类型和排序。')
     metric, group = view['metric'], view['group']
+    query = view.get('query', '')
+    # The browser enforces maxlength in UTF-16 code units. It passes the
+    # trimmed query, so match it literally on both sides.
+    if (not isinstance(query, str) or len(query) > 128
+            or len(query.encode('utf-16-le', 'surrogatepass')) > 256
+            or (query and not result.get('key_search_text'))):
+        raise WorkbenchError('invalid_view', '请检查分组查找条件。')
     rows = result['rows']
     order = view.get('sort', 'original')
     indices = range(len(rows)) if order == 'original' else result['row_orders'][metric][order]
@@ -183,6 +190,9 @@ def export_view(result, view):
             raise WorkbenchError('invalid_view', '请重新选择指标和变化类型。')
         allowed = set(groups[metric][group])
         indices = [index for index in indices if index in allowed]
+    if query:
+        labels = result['key_search_text']
+        indices = [index for index in indices if any(query in value for value in labels[index])]
     rows = [rows[index] for index in indices]
     columns = [column for column in result['columns'] if 'metric' not in column or column['metric'] == metric]
     return {'status': result['status'], 'columns': columns, 'rows': rows}
@@ -239,4 +249,6 @@ def compare_tables(previous, current, keys):
     return {'status': 'EXECUTED_UNVERIFIED', 'correctness': 'NOT_EVALUATED',
             'columns': columns, 'rows': rows, 'metrics': [c['label'] for c in metrics],
             'row_groups': row_groups,
+            'key_search_text': [[str(row['key%d' % i]) for i in range(len(keys))]
+                                for row in rows] if keys else [],
             'row_orders': [_delta_orders(rows, i) for i in range(len(metrics))]}

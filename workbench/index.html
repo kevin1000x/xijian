@@ -261,11 +261,23 @@
             <button type="button" id="compare-apply" class="button secondary">按所选列比较</button>
           </fieldset>
           <p id="compare-note" class="muted small" role="status"></p>
+          <div id="compare-search" hidden>
+            <label for="compare-query">查找分组</label>
+            <input id="compare-query" type="search" maxlength="128" autocomplete="off" placeholder="按对齐列的值查找，区分大小写">
+            <button type="button" id="compare-clear" class="text-button" hidden>清除</button>
+            <span id="compare-count" class="muted small" role="status"></span>
+          </div>
           <div id="compare-toolbar" hidden>
             <div id="compare-filters" role="group" aria-label="按当前指标筛选变化类型"></div>
             <button id="compare-export-view" type="button" class="text-button" hidden>导出当前筛选 CSV</button>
           </div>
           <div id="compare-table" class="table-scroll" tabindex="0" aria-label="两期对比表，可横向滚动" hidden></div>
+          <div id="compare-pages" class="small" hidden>
+            <button id="compare-prev" type="button" class="text-button">上一页</button>
+            <span id="compare-page-count" role="status"></span>
+            <button id="compare-next" type="button" class="text-button">下一页</button>
+            <span class="muted">筛选导出包含全部匹配行，不受分页限制。</span>
+          </div>
         </div>
         <details class="result-details"><summary>运行信息</summary><dl id="run-details"></dl></details>
         <div id="save-plan-section" class="save-plan"><div><h4>这个分析，下次还用。</h4><p class="muted small">保存口径后，导入同字段的新表即可复用。</p></div><form id="save-form"><label class="sr-only" for="plan-name">分析方案名称</label><input id="plan-name" placeholder="为这个分析命名" maxlength="80" required><button class="button secondary" type="submit">保存方案</button></form></div>

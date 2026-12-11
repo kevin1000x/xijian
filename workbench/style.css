@@ -66,3 +66,8 @@
 #compare-filters button { background:var(--surface); color:var(--forest); border:1px solid var(--line); border-radius:5px; min-height:36px; padding:4px 11px; font-size:13px; font-variant-numeric:tabular-nums; }
 #compare-filters button:hover { background:var(--sage); }
 #compare-filters button[aria-pressed="true"] { color:var(--surface); background:var(--forest); border-color:var(--forest); }
+#compare-search, #compare-pages { display:flex; gap:8px 12px; flex-wrap:wrap; align-items:center; font-variant-numeric:tabular-nums; }
+#compare-search { font-size:13px; margin-bottom:12px; }
+#compare-query { width:260px; min-width:0; max-width:100%; }
+#compare-pages { margin-top:8px; }
+#compare-pages .muted { margin-left:auto; }

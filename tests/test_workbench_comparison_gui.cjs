@@ -7,7 +7,7 @@ function node(tag) {
     addEventListener(type, fn) { this.handlers[type] = fn; },
     replaceChildren(...children) { this.children = children; },
     append(...children) { this.children.push(...children); },
-    click() {}, setAttribute() {}, removeAttribute() {}, querySelectorAll() { return []; }};
+    click() {}, focus() {}, setAttribute() {}, removeAttribute() {}, querySelectorAll() { return []; }};
 }
 function $(id) {
   if (!nodes.has(id)) nodes.set(id, node(id));
@@ -15,10 +15,12 @@ function $(id) {
 }
 const diff = {
   columns: [{key:"key0", label:"地区", type:"string"},
+    {key:"key1", label:"片区", type:"string"},
     {key:"delta0", metric:0, type:"integer", label:"变化额 · 金额"},
     {key:"delta1", metric:1, type:"integer", label:"变化额 · 件数"}],
   rows: [{key0:"A", delta0:"1152921504606846976", delta1:-5}, {key0:"B", delta0:null, delta1:8},
     {key0:"C", delta0:"1152921504606846977", delta1:2}, {key0:"D", delta0:-1, delta1:0}],
+  key_search_text: [["A","北.区"], ["B","北区"], ["C","北.区"], ["D","南区"]],
   metrics: ["金额", "件数"],
   row_groups: [{up:[0,2], down:[3], missing:[1]}, {up:[1,2], down:[0], same:[3]}],
   row_orders: [{absolute:[2,0,3,1], asc:[3,0,2,1], desc:[2,0,3,1]},
@@ -40,6 +42,10 @@ const regions = () => $("compare-table").children[0].children[1].children.map(ro
 function change(id, value) {
   $(id).value = value;
   $(id).handlers.change({target:$(id)});
+}
+function search(value) {
+  $("compare-query").value = value;
+  $("compare-query").handlers.input();
 }
 (async () => {
   await new Promise(resolve => setImmediate(resolve));
@@ -63,14 +69,122 @@ function change(id, value) {
   assert.deepEqual(requests.at(-1).body, {run_id:"new", previous_run_id:"old"});
   change("compare-sort", "original");
   assert.deepEqual(regions(), ["A", "B", "C", "D"]);
+  assert.equal($("compare-search").hidden, false);
+  const beforeSearch = requests.length;
+  for (const query of ["a", "A北", "1152921504606846977"]) {
+    search(query);
+    assert.match($("compare-count").textContent, /没有匹配/);
+    assert.equal($("compare-table").hidden, true);
+    assert.equal($("compare-export-view").hidden, true);
+    assert.equal($("compare-export").hidden, false);
+  }
+  search("  .区  ");
+  assert.deepEqual(regions(), ["A", "C"]);
+  assert.match($("compare-count").textContent, /匹配 2/);
+  $("compare-filters").children.find(button=>button.dataset.group==="up").handlers.click();
+  assert.deepEqual(regions(), ["C"]);
+  assert.match($("compare-count").textContent, /匹配 1/);
+  change("compare-metric", "0");
+  change("compare-sort", "desc");
+  assert.deepEqual(regions(), ["C", "A"]);
+  assert.equal(requests.length, beforeSearch, "group search must stay local");
+  await $("compare-export-view").handlers.click();
+  assert.deepEqual(requests.at(-1).body.view, {metric:0, group:"all", sort:"desc", query:".区"});
+  await $("compare-export").handlers.click();
+  assert.deepEqual(requests.at(-1).body, {run_id:"new", previous_run_id:"old"});
+  $("compare-clear").handlers.click();
+  assert.equal($("compare-query").value, "");
+  assert.deepEqual(regions(), ["C", "A", "D", "B"]);
+  search("   ");
+  await $("compare-export-view").handlers.click();
+  assert.deepEqual(requests.at(-1).body.view, {metric:0, group:"all", sort:"desc"});
+  search("北");
+  change("compare-previous", "other");
+  assert.equal($("compare-query").value, "");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(regions(), ["A", "B", "C", "D"]);
   diff.metrics = ["金额"];
   $("compare-metric").value = "0";
   await context.loadComparison();
   assert.equal($("compare-export-view").hidden, true);
+  search("A");
+  assert.equal($("compare-export-view").hidden, false, "a query alone permits a filtered export");
+  $("compare-key-list").handlers.change();
+  assert.equal($("compare-query").value, "");
+  assert.equal($("compare-search").hidden, true);
+  assert.equal($("compare-count").textContent, "");
+  await context.loadComparison();
   change("compare-sort", "desc");
   assert.equal($("compare-export-view").hidden, false);
+  search("北");
   context.resetComparison({source:"local_deterministic", run_id:"again"}, true);
+  assert.equal($("compare-query").value, "");
   assert.equal($("compare-sort-label").hidden, true);
   assert.equal($("compare-sort").value, "original");
+  diff.key_search_text = [];
+  await context.loadComparison();
+  assert.equal($("compare-search").hidden, true, "no alignment keys");
+  diff.key_search_text = [["A"]];
+  diff.rows = diff.rows.slice(0, 1);
+  await context.loadComparison();
+  assert.equal($("compare-search").hidden, true, "a single result needs no search");
+  assert.equal($("compare-pages").hidden, true);
   console.log("GUI comparison ordering and selected/export-all requests passed");
+  await testLargeTable();
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+async function testLargeTable() {
+  const indices = Array.from({length:213}, (_, i) => i);
+  diff.columns[0].type = "number";
+  diff.rows = indices.map(i => ({key0:i, key1:i<205?"东":"西", delta0:i-3}));
+  diff.key_search_text = diff.rows.map(row => [row.key0 + ".0", row.key1]);
+  diff.row_orders = [{asc:indices, desc:[...indices].reverse()}];
+  diff.row_groups = [{up:indices.slice(4), same:[3], down:[0,1,2]}];
+  await context.loadComparison();
+  const beforePaging = requests.length;
+  assert.equal(regions().length, 100);
+  assert.equal(regions()[1], "1.0", "show the exact key text used for search");
+  assert.equal($("compare-pages").hidden, false);
+  assert.equal($("compare-prev").hidden, true);
+  assert.equal($("compare-next").hidden, false);
+  $("compare-table").scrollTop = 250;
+  $("compare-next").handlers.click();
+  assert.equal($("compare-table").scrollTop, 0);
+  assert.equal(regions()[0], "100.0");
+  assert.match($("compare-page-count").textContent, /2.*3.*213/);
+  $("compare-next").handlers.click();
+  assert.equal(regions().length, 13);
+  assert.equal($("compare-next").hidden, true);
+  $("compare-prev").handlers.click();
+  assert.equal(regions()[0], "100.0");
+  search("东");
+  assert.equal(regions()[0], "0.0");
+  $("compare-next").handlers.click();
+  change("compare-sort", "desc");
+  assert.equal(regions()[0], "204.0");
+  $("compare-next").handlers.click();
+  $("compare-filters").children.find(button=>button.dataset.group==="up").handlers.click();
+  assert.match($("compare-count").textContent, /匹配 201/);
+  assert.equal(regions()[0], "204.0");
+  $("compare-next").handlers.click();
+  $("compare-next").handlers.click();
+  assert.deepEqual(regions(), ["4.0"]);
+  assert.equal(requests.length, beforePaging);
+  await $("compare-export-view").handlers.click();
+  assert.deepEqual(requests.at(-1).body.view, {metric:0, group:"up", sort:"desc", query:"东"});
+  search("西");
+  assert.equal($("compare-pages").hidden, true);
+  assert.equal(regions().length, 8);
+  search("1.0");
+  assert(regions().includes("11.0"));
+  assert(!regions().includes("1.0"), "the change type still applies to search");
+  $("compare-clear").handlers.click();
+  $("compare-next").handlers.click();
+  change("compare-metric", "0");
+  assert.equal($("compare-prev").hidden, true);
+  assert.equal(regions()[0], "212.0");
+  search("找不到");
+  assert.equal($("compare-pages").hidden, true);
+  assert.equal($("compare-table").children.length, 0);
+  console.log("GUI comparison key text, search, bounded pages and full filtered exports passed");
+}

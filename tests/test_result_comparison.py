@@ -301,6 +301,45 @@ def test_sorted_local_csv_applies_metric_and_group_without_changing_full_export(
         for bad in ['x', 'ASC', '', None, {}, [], False, 0]:
             payload = dict(request, view=dict(metric=0, group='all', sort=bad))
             assert call(path, payload, expected=400)['error']['code'] == 'invalid_view'
+        view = dict(metric=0, group='changed', sort='absolute', query='B')
+        header, row = csv.reader(io.StringIO(call(path, dict(request, view=view))))
+        assert row[0] == 'B' and row[-1] == '1'
+        for bad in [None, False, ['B'], 2, 'a' * 129, '😀' * 65]:
+            invalid = dict(request, view=dict(view, query=bad))
+            assert call(path, invalid, expected=400)['error']['code'] == 'invalid_view'
+        assert call(path, request) == full
+
+
+def test_group_query_matches_only_one_key_at_a_time_and_exports_all_pages():
+    from tools.workbench_comparison import compare_tables, export_view
+
+    def make_table(change):
+        value = table([('华东[A]', 2000 + i * change) for i in range(205)])
+        value['columns'].append(dict(key='store', label='门店', type='integer'))
+        for i, row in enumerate(value['rows']):
+            row['store'] = 2**60 + i
+        return value
+
+    result = compare_tables(make_table(0), make_table(1), ['g0', 'store'])
+    assert result['key_search_text'][1] == ['华东[A]', str(2**60 + 1)]
+    def filtered(query):
+        view = dict(metric=0, group='up', sort='desc', query=query)
+        return [row['key1'] for row in export_view(result, view)['rows']]
+    assert filtered('华东[A]') == [2**60 + i for i in range(204, 0, -1)]
+    assert filtered(str(2**60 + 1)) == [2**60 + 1]
+    assert not filtered(']1')  # cannot match across dimensions
+    assert not filtered('[a]')  # literal and case sensitive
+    assert not filtered('2000')  # numeric metric is not a search dimension
+    assert not filtered(str(2**60))  # excluded by the chosen change group
+
+
+def test_group_query_is_unavailable_for_unkeyed_results():
+    from tools.workbench_comparison import compare_tables, export_view
+
+    result = compare_tables(table([('A', 2)]), table([('A', 5)]), [])
+    assert result['key_search_text'] == []
+    with pytest.raises(analysis.WorkbenchError, match='分组'):
+        export_view(result, dict(metric=0, group='all', query='A'))
 
 
 def test_agent_mixed_numeric_ties_keep_input_order_for_the_reported_delta():

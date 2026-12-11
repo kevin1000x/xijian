@@ -367,6 +367,14 @@ function resetComparison(result, successful) {
 
 function clearDifferences(note) {
   comparison.data = null;
+  comparison.indices = null;
+  comparison.view = null;
+  $("compare-pages").hidden = true;
+  $("compare-page-count").textContent = "";
+  $("compare-search").hidden = true;
+  $("compare-query").value = "";
+  $("compare-clear").hidden = true;
+  $("compare-count").textContent = "";
   $("compare-table").hidden = true;
   $("compare-table").replaceChildren();
   $("compare-metric-label").hidden = true;
@@ -385,15 +393,17 @@ function selectComparisonMetric() {
   const filters = $("compare-filters");
   filters.replaceChildren();
   $("compare-toolbar").hidden = !rows.length;
+  $("compare-search").hidden = rows.length < 2 || !comparison.data.key_search_text?.length;
   const labels = {all:"全部", changed:"数值变化", up:"增加", down:"减少", same:"不变",
     new:"仅本期", old:"仅上期", missing:"缺值"};
   const groups = row_groups?.[metric];
   for (const [group, label] of Object.entries(labels)) {
     const count = group === "all" ? rows.length : groups?.[group]?.length;
     if (!count) continue;
-    const button = el("button", label + " " + count);
+    const button = el("button");
     button.type = "button";
     button.dataset.group = group;
+    button.dataset.label = label;
     button.addEventListener("click", () => showDifferences(metric, group));
     filters.append(button);
   }
@@ -401,22 +411,51 @@ function selectComparisonMetric() {
 }
 
 function showDifferences(metric, group) {
-  const {columns, rows: allRows, row_groups, row_orders} = comparison.data;
+  const {rows: allRows, row_groups, row_orders, key_search_text} = comparison.data;
   const sort = $("compare-sort").value;
+  const query = $("compare-search").hidden ? "" : $("compare-query").value.trim();
+  const hits = query ? key_search_text.map(keys => keys.some(key => key.includes(query))) : null;
   // Filter the server's stable order without comparing string-encoded integers in JS.
   const order = row_orders?.[metric]?.[sort];
   const matches = group === "all" ? null : new Set(row_groups[metric][group]);
-  let indices = order;
-  if (matches) indices = order ? order.filter(i => matches.has(i)) : [...matches];
-  const rows = indices ? indices.map(i => allRows[i]) : allRows;
+  let indices = order || allRows.map((_, i) => i);
+  if (hits) indices = indices.filter(i => hits[i]);
+  const total = indices.length;
+  if (matches) indices = indices.filter(i => matches.has(i));
   comparison.view = {metric, group, sort};
+  if (query) comparison.view.query = query;
   for (const button of $("compare-filters").children) {
-    button.setAttribute("aria-pressed", String(button.dataset.group === group));
+    const type = button.dataset.group;
+    const members = row_groups?.[metric]?.[type];
+    const count = type === "all" ? total : hits ? members.filter(i => hits[i]).length : members.length;
+    button.textContent = button.dataset.label + " " + count;
+    button.setAttribute("aria-pressed", String(type === group));
   }
+  $("compare-clear").hidden = !$("compare-query").value;
+  $("compare-count").textContent = !query ? "" : indices.length ? "匹配 " + indices.length + " 个分组" :
+    "没有匹配的分组，请调整搜索词或变化类型。";
   const download = $("compare-export-view");
-  download.hidden = !rows.length || (!order && group === "all" && comparison.data.metrics.length === 1);
-  download.textContent = group === "all" ? "导出当前指标 CSV" : "导出当前筛选 CSV";
-  const showPresence = rows.some(row => row.presence !== "两期都有");
+  download.hidden = !indices.length || (!query && !order && group === "all" && comparison.data.metrics.length === 1);
+  download.textContent = group === "all" && !query ? "导出当前指标 CSV" : "导出当前筛选 CSV";
+  comparison.indices = indices;
+  showComparisonPage(1);
+}
+
+function showComparisonPage(page) {
+  if (!comparison.data) return;
+  const {indices, view: {metric, query}, data: {columns, rows, key_search_text}} = comparison;
+  const size = 100, pages = Math.ceil(indices.length / size);
+  comparison.page = page;
+  $("compare-pages").hidden = pages <= 1;
+  $("compare-prev").hidden = page <= 1;
+  $("compare-next").hidden = page >= pages;
+  $("compare-page-count").textContent = "第 " + page + " / " + pages + " 页 · 共 " + indices.length + " 条";
+  if (query && !indices.length) {
+    $("compare-table").replaceChildren();
+    $("compare-table").hidden = true;
+    return;
+  }
+  const showPresence = indices.some(i => rows[i].presence !== "两期都有");
   const visible = columns.filter(column => {
     if (column.key === "presence") return showPresence;
     return column.metric === undefined || column.metric === metric;
@@ -425,11 +464,14 @@ function showDifferences(metric, group) {
     return {...column, label: column.label.split(" · ")[0]};
   });
   const delta = "delta" + metric;
-  const formatted = rows.map(row => {
-    const value = row[delta];
-    return value > 0 ? {...row, [delta]: "+" + value} : row;
+  const formatted = indices.slice((page - 1) * size, page * size).map(i => {
+    const row = {...rows[i]};
+    key_search_text?.[i]?.forEach((text, key) => { row["key" + key] = text; });
+    if (row[delta] > 0) row[delta] = "+" + row[delta];
+    return row;
   });
   renderTable($("compare-table"), visible, formatted);
+  $("compare-table").scrollTop = 0;
   $("compare-table").hidden = false;
 }
 
@@ -491,8 +533,17 @@ $("compare-previous").addEventListener("change", event => {
   loadComparison();
 });
 $("compare-metric").addEventListener("change", selectComparisonMetric);
-$("compare-sort").addEventListener("change", () => {
+function refreshDifferences() {
   if (comparison.data) showDifferences(comparison.view.metric, comparison.view.group);
+}
+$("compare-sort").addEventListener("change", refreshDifferences);
+$("compare-query").addEventListener("input", refreshDifferences);
+$("compare-prev").addEventListener("click", () => showComparisonPage(comparison.page - 1));
+$("compare-next").addEventListener("click", () => showComparisonPage(comparison.page + 1));
+$("compare-clear").addEventListener("click", () => {
+  $("compare-query").value = "";
+  refreshDifferences();
+  $("compare-query").focus();
 });
 $("compare-key-list").addEventListener("change", () => {
   comparison = {...comparison, loading: false, request: {...comparison.request, key_columns: []}};
