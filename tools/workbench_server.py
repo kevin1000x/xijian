@@ -29,6 +29,7 @@ REPO = Path(__file__).resolve().parents[1]
 MAX_INPUT = 2 * 1024 * 1024
 MAX_BODY = 4 * 1024 * 1024
 ASSETS = {'/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css'}
+SAVED_PAGE_SIZE = 10
 
 
 class InputError(ValueError):
@@ -846,6 +847,20 @@ class Store:
     def plans(self):
         return list(islice(self._saved_items('plans'), 100))
 
+    def check_plans(self, payload):
+        from tools.workbench_analysis import check_saved_plans
+        ids = payload.get('plan_ids')
+        if (set(payload) != {'dataset_id', 'plan_ids'} or not isinstance(ids, list)
+                or not 1 <= len(ids) <= SAVED_PAGE_SIZE or len({_id(key) for key in ids}) != len(ids)):
+            _fail('请选择一页内不重复的方案。', 'invalid_plan_ids')
+        with self.lock:
+            _, frame = self._dataset(payload['dataset_id'])
+            specs = {}
+            for key in ids:
+                saved = self._read_saved_item(self.root / 'plans' / (key + '.json'), 'plans')
+                specs[key] = saved['spec'] if saved else None
+            return dict(items=check_saved_plans(frame, specs))
+
     def save_plan(self, payload):
         from tools.workbench_analysis import validate_spec
         name, spec = payload.get('name'), payload.get('spec')
@@ -863,11 +878,27 @@ class Store:
     def history(self):
         return list(islice(self._saved_items('runs'), 30))
 
+    @staticmethod
+    def _read_saved_item(path, kind):
+        try:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_INPUT:
+                return None
+            item = _json(path.read_bytes())
+            if _id(item['id']) != path.stem or not isinstance(item['name'], str):
+                return None
+            if kind == 'plans':
+                return {k: item[k] for k in ('id', 'name', 'spec')}
+            if not all(isinstance(item[k], str) for k in ('created_at', 'status')):
+                return None
+            return {k: item[k] for k in ('id', 'name', 'created_at', 'status')}
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            return None
+
     def _saved_items(self, kind):
         # Count only readable records towards the bootstrap caps. Neither list
         # opens a run or recovers its ledger.
-        folder, keys = (('plans', ('id', 'name', 'spec')) if kind == 'plans'
-                        else ('metadata', ('id', 'name', 'created_at', 'status')))
+        folder = 'plans' if kind == 'plans' else 'metadata'
         paths = []
         for path in (self.root / folder).glob('*.json'):
             try:
@@ -877,22 +908,14 @@ class Store:
             if stat.S_ISREG(info.st_mode) and info.st_size <= MAX_INPUT:
                 paths.append((info.st_mtime_ns, path.name, path))
         for _, _, path in sorted(paths, reverse=True):
-            try:
-                if path.is_symlink() or path.stat().st_size > MAX_INPUT:
-                    continue
-                item = _json(path.read_bytes())
-                if _id(item['id']) != path.stem or not isinstance(item['name'], str):
-                    continue
-                if kind == 'runs' and not all(isinstance(item[k], str) for k in ('created_at', 'status')):
-                    continue
-                yield {k: item[k] for k in keys}
-            except (OSError, ValueError, KeyError, TypeError, RecursionError):
-                continue
+            item = self._read_saved_item(path, kind)
+            if item:
+                yield item
 
     def saved_page(self, kind, query, page):
         if page < 1 or len(query) > 200:
             _fail('请检查查找名称和页码。', 'invalid_list_filter')
-        keyword, size = query.strip().casefold(), 10
+        keyword, size = query.strip().casefold(), SAVED_PAGE_SIZE
         items, total = [], 0
         for item in self._saved_items(kind):
             if keyword not in item['name'].casefold():
@@ -1095,7 +1118,8 @@ def make_server(store, port=0):
                     self.send(200, _bytes({'status': 'stopped'}))
                     threading.Thread(target=self.server.shutdown, daemon=True).start()
                     return
-                routes = {'/api/import': store.import_table, '/api/preview': store.preview, '/api/run': store.run, '/api/plans': store.save_plan}
+                routes = {'/api/import': store.import_table, '/api/preview': store.preview, '/api/run': store.run,
+                          '/api/plans': store.save_plan, '/api/plans/check': store.check_plans}
                 agent_routes = {'/api/agent/' + name: name for name in
                                 ('alias', 'draft', 'disclosure', 'publish', 'generate', 'run', 'interpret', 'reuse', 'reuse-check', 'revise', 'public-test', 'repair', 'remote-recover', 'advance', 'cancel-task')}
                 route = urlsplit(self.path).path

@@ -77,6 +77,35 @@ def _frame(frame):
 def validate_spec(frame, spec):
     """Return a canonical allowlisted plan, never code or an executable expression."""
     _frame(frame)
+    return _validate_plan(frame, spec)
+
+
+@_guarded
+def check_saved_plans(frame, specs):
+    """Report compatibility for one page without issuing a preview or running a plan."""
+    _frame(frame)
+    items = []
+    for key, spec in specs.items():
+        if spec is None:
+            items.append(dict(id=key, compatible=False, code='unavailable_plan',
+                              message='方案已移除或无法读取，请刷新列表。'))
+            continue
+        try:
+            _validate_plan(frame, spec)
+        except WorkbenchError as error:
+            items.append(dict(id=key, compatible=False, code=error.code, message=error.message))
+        else:
+            items.append(dict(id=key, compatible=True, code='compatible', message='字段匹配'))
+    return items
+
+
+def _require_column(frame, column, purpose, code):
+    _require(type(column) is str, code, purpose + '需要有效的列名。')
+    _require(column in frame, code, '缺少' + purpose + '列「' + column[:128] + '」。')
+
+
+@_guarded
+def _validate_plan(frame, spec):
     allowed = {'version', 'group_by', 'filters', 'metrics', 'derived', 'sort', 'limit'}
     _require(type(spec) is dict and set(spec) <= allowed and type(spec.get('version')) is int
              and spec['version'] == 1, 'invalid_spec', '分析方案必须使用版本 1 和支持的配置字段。')
@@ -88,16 +117,17 @@ def validate_spec(frame, spec):
                  'spec_size', '分组最多 3 列；筛选、指标、计算列和排序分别最多 16 项。')
     _require(plan['metrics'], 'missing_metrics', '请至少配置一个统计指标。')
     groups = plan['group_by']
-    _require(all(type(c) is str and c in frame for c in groups) and len(set(groups)) == len(groups),
-             'unknown_column', '分组列不存在或被重复选择。')
+    for column in groups:
+        _require_column(frame, column, '分组', 'unknown_column')
+    _require(len(set(groups)) == len(groups), 'unknown_column', '分组列不能重复选择。')
     for filt in plan['filters']:
         _fields(filt, 'column op value', '筛选')
-        _require(type(filt['column']) is str and filt['column'] in frame and filt['op'] in OPS,
-                 'invalid_filter', '筛选列或比较方式不受支持。')
+        _require_column(frame, filt['column'], '筛选', 'invalid_filter')
+        _require(filt['op'] in OPS, 'invalid_filter', '筛选比较方式不受支持。')
         value = filt['value']
         valid = (type(value) is str if str(frame[filt['column']].dtype) == 'object' else
                  type(value) in (int, float) and math.isfinite(value))
-        _require(valid, 'invalid_filter_value', '筛选值的类型必须与列匹配，数值必须有限。')
+        _require(valid, 'invalid_filter_value', '请检查「' + filt['column'] + '」的筛选值类型和数值范围。')
     ids = set()
     labels = set(groups)
     for metric in plan['metrics']:
@@ -106,10 +136,13 @@ def validate_spec(frame, spec):
                  and metric['id'] not in ids and metric['op'] in AGGREGATES,
                  'invalid_metric', '统计指标需要唯一编号和支持的计算方式。')
         ids.add(metric['id'])
-        _require((metric['op'] == 'count' and metric['column'] is None) or
-                 (metric['op'] != 'count' and type(metric['column']) is str and
-                  metric['column'] in frame and str(frame[metric['column']].dtype) in {'int64', 'float64'}),
-                 'metric_column', '计数不选择数值列；其余统计需要有效数值列。')
+        column = metric['column']
+        if metric['op'] == 'count':
+            _require(column is None, 'metric_column', '计数不选择数值列。')
+        else:
+            _require_column(frame, column, '指标', 'metric_column')
+            _require(str(frame[column].dtype) in {'int64', 'float64'}, 'metric_column',
+                     '指标列「' + column + '」需要数值。')
     base_ids = set(ids)
     for derived in plan['derived']:
         _fields(derived, 'id op left right label', '计算列')

@@ -9,6 +9,10 @@
 .saved-filter{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px;margin:12px 0 4px}
 .saved-filter input{font-size:12px;min-width:0;width:100%}
 .plan-item time{display:block;margin-top:4px;font-variant-numeric:tabular-nums}
+#plan-check-status:not(:empty){display:block;margin-top:8px}
+.plan-compatibility:not(:empty){display:block;font-size:12px;margin-top:4px;line-height:1.5}
+.plan-compatibility.matches{color:var(--forest)}
+.plan-compatibility.needs-adjustment{color:var(--danger)}
 #plan-list,#run-list{max-height:45vh;overflow:auto}
 /* Local collaboration history */
 .agent-history{margin-top:20px;font-size:12px;min-width:0}

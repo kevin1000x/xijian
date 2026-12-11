@@ -33,7 +33,8 @@ let respond=(url,body)=>{
   if(url.pathname==="/api/agent/alias")return {proposal_id:body.proposal_id,alias:item.alias=body.alias};
   return {};
 };
-const context={document:{getElementById:$,createElement:node,querySelector:$,querySelectorAll:()=>[],body:node("body")},
+const context={document:{getElementById:$,createElement:node,createTextNode:text=>({...node("text"),textContent:text}),
+    querySelector:$,querySelectorAll:()=>[],body:node("body")},
   window:{setTimeout(){},clearTimeout(){},matchMedia(){return {matches:true};}},AbortController,URLSearchParams,console,
   fetch:async(path,options)=>{
     const url=new URL(path,"http://localhost"),body=options.body&&JSON.parse(options.body);
@@ -232,4 +233,105 @@ const turn=()=>new Promise(resolve=>setImmediate(resolve));
   assert.equal($("compare-toolbar").hidden,true);
   assert.equal($("compare-table").hidden,true);
   console.log("GUI comparison: alternate history, explicit Agent keys and stale export controls passed");
+
+  await testPlanChecks(normal);
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+async function testPlanChecks(normal){
+  const list=$("plan-list"),query=$("plan-query"),draft=state.spec,start=requests.length;
+  query.value="尚未提交的查找";
+  const table={dataset_id:"data-a",name:"今年",row_count:1,columns:[{name:"金额",type:"integer"}],
+    preview:[{"金额":12345}]};
+  const check=body=>({items:body.plan_ids.map(id=>id==="plan-1"?
+    {id,compatible:false,code:"missing_column",message:"缺少列「地区 <img>」"}:
+    {id,compatible:true,code:"compatible",message:""}).reverse()});
+  respond=(url,body)=>{
+    if(url.pathname==="/api/import")return table;
+    if(url.pathname==="/api/plans/check")return check(body);
+    return normal(url,body);
+  };
+  await click($("example-button"));
+  await turn();
+  assert.deepEqual(requests.slice(start).map(r=>r.url.pathname),["/api/import","/api/plans/check"]);
+  assert.deepEqual(requests.at(-1).body,{dataset_id:"data-a",plan_ids:plans.slice(0,10).map(p=>p.id)});
+  assert.match(content(list.children[0]),/字段匹配/);
+  assert.match(content(list.children[1]),/需调整.*缺少列「地区 <img>」/);
+  assert.equal(query.value,"尚未提交的查找");
+  assert.equal(state.spec,draft);
+  assert.equal(state.preview,null,"checking plans must not create a confirmation");
+
+  const working=respond;
+  let releaseOld;
+  respond=(url,body)=>{
+    if(url.pathname==="/api/import")return {...table,dataset_id:"data-b",name:"去年"};
+    if(url.pathname==="/api/plans/check")return new Promise(resolve=>{
+      releaseOld=()=>resolve({items:body.plan_ids.map(id=>({id,compatible:false,code:"missing",message:"过期的字段"}))});
+    });
+    return normal(url,body);
+  };
+  await click($("example-button"));
+  assert.doesNotMatch(content(list),/字段匹配|需调整/,"old indicators disappear immediately on new input");
+  respond=working;
+  await click($("example-button"));
+  releaseOld();
+  await turn();
+  assert.doesNotMatch(content(list),/过期的字段/);
+  assert.match(content(list.children[0]),/字段匹配/);
+  const revision=state.revision;
+  await click($("plan-next"));
+  await turn();
+  assert.deepEqual(requests.at(-1).body,{dataset_id:"data-a",plan_ids:plans.slice(10,20).map(p=>p.id)});
+  assert.equal(state.revision,revision);
+  assert.equal(state.spec,draft);
+  assert.equal(query.value,"尚未提交的查找");
+  respond=(url,body)=>url.pathname==="/api/plans/check"?{items:[]}:working(url,body);
+  await click($("plan-prev"));
+  await turn();
+  assert.match(content($("plan-check-status")),/无法检查/);
+  assert.equal($("plan-check-retry").hidden,false);
+  assert.equal(state.spec,draft);
+  await click(list.children[1]);
+  assert.equal(state.spec.metrics[0].label,"Count 1","failed check never blocks loading the plan");
+  respond=(url,body)=>{
+    if(url.pathname==="/api/plans/check")throw new Error("network unavailable");
+    return working(url,body);
+  };
+  await click($("plan-check-retry"));
+  assert.equal($("plan-check-retry").hidden,false);
+  respond=working;
+  await click($("plan-check-retry"));
+  assert.equal($("plan-check-retry").hidden,true);
+  assert.match(content(list.children[0]),/字段匹配/);
+  assert.match(content(list.children[1]),/需调整.*缺少列/);
+  assert.equal(state.spec.metrics[0].label,"Count 1");
+  assert(!requests.slice(start).some(r=>["/api/preview","/api/run"].includes(r.url.pathname)));
+
+  let finishPage;
+  respond=(url,body)=>url.pathname==="/api/plans/check"?
+    new Promise(resolve=>{finishPage=()=>resolve({items:[]});}):working(url,body);
+  await click($("plan-next"));
+  const beforeEmpty=requests.length;
+  query.value="no matches";
+  await $("plan-filter").handlers.submit({preventDefault(){}});
+  finishPage();
+  await turn();
+  assert.match(content(list),/没有匹配/);
+  assert.equal($("plan-check-status").textContent,"");
+  assert.equal($("plan-check-retry").hidden,true);
+  assert(!requests.slice(beforeEmpty).some(r=>r.url.pathname==="/api/plans/check"));
+
+  respond=working;
+  await click($("plan-clear"));
+  await turn();
+  query.value="未提交的检索词";
+  const saved={id:"new-plan",name:"新方案",spec:state.spec};
+  state.resultContext={dataset_id:table.dataset_id,revision:state.revision,spec:state.spec};
+  $("plan-name").value=saved.name;
+  respond=(url,body)=>url.pathname==="/api/plans"&&body?saved:working(url,body);
+  $("save-form").handlers.submit({preventDefault(){}});
+  await turn();
+  assert.equal(query.value,"未提交的检索词","saving a new plan must preserve the draft search text");
+  assert.match(content(list.children[0]),/新方案.*字段匹配/);
+  assert.deepEqual(requests.at(-1).body,{dataset_id:"data-a",plan_ids:["new-plan",...plans.slice(0,9).map(p=>p.id)]});
+  console.log("GUI plans: visible IDs only, field checks, retries, stale data, pagination and save passed");
+}

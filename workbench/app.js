@@ -196,6 +196,7 @@ function renderTable(container,columns,rows){
 }
 async function importData(payload){
   const dataset=await api("/api/import",payload);state.dataset=dataset;invalidate();
+  checkSavedPlans();
   renderInternalFields(dataset.columns,true);
   if(!state.spec){state.spec=emptySpec();const numeric=fields(true);const group=dataset.columns.find(c=>c.type==="string");state.spec.group_by=group?[group.name]:[];state.spec.metrics=[{id:uid("m"),op:numeric.length?"sum":"count",column:numeric[0]??null,label:numeric.length?numeric[0]+"合计":"行数"}];}
   $("dataset-info").hidden=false;$("dataset-name").textContent=dataset.name;$("dataset-size").textContent=dataset.row_count+" 行 · "+dataset.columns.length+" 列";
@@ -226,6 +227,37 @@ async function openSavedRun(run){
   const successful=renderResult(result,run);
   message(successful?"已读取保存的运行结果，没有重新计算。当前编辑中的分析口径已保留。":"已读取历史运行记录；该运行没有得到可用结果，请查看状态与原因。",!successful);
 }
+let planIndicators=new Map(),planCheckRequest=0;
+async function checkSavedPlans(){
+  const dataset=state.dataset,indicators=planIndicators,request=++planCheckRequest;
+  const status=$("plan-check-status"),retry=$("plan-check-retry");
+  const current=()=>request===planCheckRequest&&state.dataset===dataset;
+  status.textContent="";
+  retry.hidden=true;
+  for(const note of indicators.values())note.textContent="";
+  if(!dataset||!indicators.size)return;
+  status.textContent="正在核对本页方案的字段…";
+  try{
+    const plan_ids=[...indicators.keys()];
+    const {items}=await api("/api/plans/check",{dataset_id:dataset.dataset_id,plan_ids});
+    if(!current())return;
+    const results=new Map(items.map(item=>[item.id,item]));
+    if(items.length!==plan_ids.length||plan_ids.some(id=>typeof results.get(id)?.compatible!=="boolean")){
+      throw new Error("检查结果不完整");
+    }
+    status.textContent="";
+    for(const [id,note] of indicators){
+      const item=results.get(id);
+      note.textContent=item.compatible?"字段匹配":"需调整 · "+item.message;
+      note.className="plan-compatibility "+(item.compatible?"matches":"needs-adjustment");
+    }
+  }catch(_){
+    if(!current())return;
+    status.textContent="暂时无法检查字段，仍可载入方案。";
+    retry.hidden=false;
+  }
+}
+$("plan-check-retry").addEventListener("click",checkSavedPlans);
 function savedList(kind,open,empty){
   const query=$(kind+"-query"),list=$(kind+"-list");
   let page=1,keyword="",request=0;
@@ -236,10 +268,16 @@ function savedList(kind,open,empty){
     $(kind+"-next").hidden=!more;
     $(kind+"-count").textContent="第 "+page+" 页";
     list.replaceChildren();
+    if(kind==="plan")planIndicators=new Map();
     if(!rows.length)list.append(el("p",keyword?"没有匹配的记录。":empty,"muted small"));
     for(const item of rows){
       const button=el("button",undefined,"plan-item"),label=el("span",item.name||"已保存的分析");
       button.type="button";
+      if(kind==="plan"){
+        const note=el("span",undefined,"plan-compatibility");
+        planIndicators.set(item.id,note);
+        label.append(note);
+      }
       if(item.created_at){
         label.append(el("time",item.created_at.replace("T"," ").slice(0,19),"muted small"));
         button.title=item.name+" · "+item.created_at;
@@ -248,6 +286,7 @@ function savedList(kind,open,empty){
       button.addEventListener("click",()=>task(()=>open(item)));
       list.append(button);
     }
+    if(kind==="plan")checkSavedPlans();
   }
   async function load(target,q){
     const serial=++request;
@@ -266,9 +305,11 @@ function savedList(kind,open,empty){
   $(kind+"-prev").addEventListener("click",()=>load(page-1,keyword));
   $(kind+"-next").addEventListener("click",()=>load(page+1,keyword));
   return function showRecent(){
+    if(kind==="plan"&&keyword)return load(1,keyword);
     request++;
     page=1;
-    keyword=query.value="";
+    keyword="";
+    if(kind!=="plan")query.value="";
     const rows=state[kind+"s"];
     render(rows.slice(0,10),rows.length>10);
   };
