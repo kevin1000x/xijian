@@ -54,9 +54,20 @@ def local_comparison(root, run_id, previous_id=None):
     choices = _matching_runs(root, run_id, plan)
     if not choices:
         raise WorkbenchError('no_previous_run', '暂无相同口径的上期结果。请换一张表运行同一方案。')
+    use_default = previous_id is None
     previous_id = previous_id or choices[0]['id']
     if previous_id not in {choice['id'] for choice in choices}:
         raise WorkbenchError('invalid_previous_run', '请选择相同口径的历史运行。')
+    try:
+        result = _compare_local_pair(root, current, run_id, plan, previous_id)
+    except WorkbenchError as error:
+        if not use_default or len(choices) == 1:
+            raise
+        return dict(choices=choices, previous_run_id=previous_id, needs_previous=error.message)
+    return dict(result, choices=choices, previous_run_id=previous_id, limit=plan['limit'])
+
+
+def _compare_local_pair(root, current, run_id, plan, previous_id):
     # Metadata is a discovery aid only. The signed-off input is the frozen
     # plan recovered together with each result, not the editable UI draft.
     previous, old_plan = analysis.recover_with_spec(root / 'runs' / previous_id)
@@ -73,20 +84,19 @@ def local_comparison(root, run_id, previous_id=None):
             raise WorkbenchError('different_columns', '两次运行的结果列或类型不一致。')
         previous = dict(previous, columns=current['columns'], rows=[
             {new['key']: row[old['key']] for old, new in pairs} for row in previous['rows']])
-    result = compare_tables(previous, current, keys)
-    return dict(result, choices=choices, previous_run_id=previous_id, limit=plan['limit'])
+    return compare_tables(previous, current, keys)
 
 
 def _completed(agent, task_id):
     # AgentWorkbench.get verifies the parent references, public approval,
     # input bindings, candidate bytes and the execution ledger.
-    record = agent.get(task_id)
+    record = agent.get(task_id, require_run=True)
     if not record:
         raise WorkbenchError('missing_task', '找不到这次运行的协作任务。')
     lifecycle = record.get('lifecycle', {})
     if (record['status'] not in ('EXECUTED_UNVERIFIED', 'INTERPRETED_UNVERIFIED')
             or (record.get('result') or {}).get('status') != 'EXECUTED_UNVERIFIED'
-            or lifecycle.get('cancelled') or lifecycle.get('state') == 'UNKNOWN_BLOCKED'
+            or lifecycle.get('cancelled') or lifecycle.get('state') in {'UNKNOWN_BLOCKED', 'RUNNING'}
             or lifecycle.get('operation', {}).get('status') == 'started'):
         raise WorkbenchError('unavailable_result', '只能比较两次已完成的运行。')
     return record
@@ -100,7 +110,7 @@ def agent_comparison(agent, task_id, previous_id, run_id, keys):
     previous = _completed(agent, previous_id)
     if (current['candidate_sha256'] != previous['candidate_sha256']
             or current['bundle_sha256'] != previous['bundle_sha256']
-            or current['reused_approval_sha256'] != previous['proposal_sha256']):
+            or current.get('reused_approval_sha256') != previous['proposal_sha256']):
         raise WorkbenchError('different_program', '两次运行的程序或批准材料不一致。')
     before, after = previous['result'], current['result']
     if keys == [] and (len(before['rows']) != 1 or len(after['rows']) != 1):

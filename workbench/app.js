@@ -326,6 +326,10 @@ async function loadComparison() {
       select.value = data.previous_run_id;
       view.request = {...view.request, previous_run_id: select.value};
       $("compare-previous-label").hidden = false;
+      if (data.needs_previous) {
+        clearDifferences(data.needs_previous + " 请切换上期结果。");
+        return;
+      }
     }
     view.data = data;
     const picker = $("compare-metric");

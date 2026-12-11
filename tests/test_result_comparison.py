@@ -60,6 +60,23 @@ def test_local_compare_selects_last_matching_plan_and_checks_persisted_plan(tmp_
     with pytest.raises(analysis.WorkbenchError, match='口径'):
         compare.local_comparison(tmp_path, current, previous)
 
+    # A newer run can match the plan while producing different output types.
+    # Never silently skip it, and keep the older usable choice accessible.
+    newer = add(2, 160.5, spec())
+    saved[newer][0]['columns'][1]['type'] = 'number'
+    saved[previous] = (saved[previous][0], spec())
+    unavailable = compare.local_comparison(tmp_path, current)
+    assert unavailable['previous_run_id'] == newer and '类型' in unavailable['needs_previous']
+    assert [option['id'] for option in unavailable['choices']] == [newer, previous]
+    assert 'rows' not in unavailable
+    assert compare.local_comparison(tmp_path, current, previous)['rows'][0]['delta0'] == 20
+
+
+class SavedTasks(dict):
+    def get(self, key, *, require_run):
+        assert require_run
+        return self[key]
+
 
 def agent_pair(before, after):
     parent = {'id': 'A', 'proposal_sha256': 'approval', 'candidate_sha256': 'same-code',
@@ -67,7 +84,7 @@ def agent_pair(before, after):
               'result': dict(before, run_id='old')}
     reuse = dict(parent, id='B', version_kind='reuse', parent_id='A', reused_from='A',
                  reused_approval_sha256='approval', result=dict(after, run_id='new'))
-    return {'A': parent, 'B': reuse}
+    return SavedTasks(A=parent, B=reuse)
 
 
 def test_compare_exact_program_reuse_never_guesses_multi_row_keys():
@@ -87,6 +104,7 @@ def test_compare_exact_program_reuse_never_guesses_multi_row_keys():
     {'candidate_sha256': 'other'}, {'bundle_sha256': 'different'}, {'version_kind': 'repair'},
     {'status': 'EXECUTION_UNKNOWN_BLOCKED'}, {'parent_id': 'unrelated'},
     {'lifecycle': {'operation': {'status': 'started'}}},
+    {'lifecycle': {'state': 'RUNNING'}},
 ])
 def test_reject_changed_or_unfinished_comparisons(change):
     from tools.workbench_comparison import agent_comparison

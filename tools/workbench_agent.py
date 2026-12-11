@@ -273,8 +273,9 @@ class AgentWorkbench:
         if status=='DRAFT_UNKNOWN_BLOCKED' and getattr(self,'lifecycle',None):
             self.lifecycle.local.key=record['id']
 
-    def get(self, key):
+    def get(self, key, *, require_run=False):
         record = self._load(key)
+        recovered = False
         scope=self.input_scope(record)
         record['input_schema_columns']=scope.get('columns',[])
         record['allow_result_rows']=scope.get('allow_result_rows') is True
@@ -288,9 +289,12 @@ class AgentWorkbench:
                     pending=parent_pending
             if run_path.is_dir() and not (pending.get('status')=='started' and pending.get('action') in {'run','reuse'}):
                 record['result'] = self._associated_result(record)
+                recovered = True
                 if record.get('interpretation'):
                     require(record['interpretation']['result_sha256'] == digest(record['result']),
                             'interpretation_identity_changed', '解释所引用的结果已改变。')
+        if require_run:
+            require(recovered, 'run_missing', '无法核对执行记录，不能比较或导出差异。')
         public_test=self._public_test_summary(record)
         if public_test is not None:record['public_test']=public_test
         family=_id(record.get('repair_root_id',key))

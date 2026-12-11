@@ -198,6 +198,15 @@ def test_compare_and_export_revalidate_saved_reuse_after_restart(tmp_path, local
         row, = call('/api/compare', payload)['rows']
         assert (row['before0'], row['after0'], row['delta0']) == (13, 6, -7)
         assert call('/api/compare/export', payload).splitlines()[-1].endswith(',13,6,-7')
+        for task_id in (key, child['proposal_id']):
+            run_id = call('tasks/' + task_id)['result']['run_id']
+            folder = tmp_path / 'agent' / 'runs' / run_id
+            moved = folder.rename(tmp_path / run_id)
+            try:
+                for path in ['/api/compare', '/api/compare/export']:
+                    assert call(path, payload, expected=400)['error']['code'] == 'run_missing'
+            finally:
+                moved.rename(folder)
         call('cancel-task', {'proposal_id': key})
         for path in ['/api/compare', '/api/compare/export']:
             call(path, payload, expected=400)

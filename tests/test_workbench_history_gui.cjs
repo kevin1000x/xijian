@@ -116,4 +116,41 @@ const turn=()=>new Promise(resolve=>setImmediate(resolve));
   assert.equal(state.result.run_id,"new-run");
   assert.equal($("agent-reuse").hidden,true);
   console.log("GUI reuse: field diagnostics, stale input and explicit execution passed");
+
+  context.Option=function(text,value){return {...node("option"),textContent:text,value};};
+  const diff={columns:[{key:"delta0",metric:0,type:"integer",label:"变化额 · 金额"}],
+    rows:[{delta0:20}],metrics:["金额"]};
+  const choices=[{name:"B",id:"b",created_at:"2"},{name:"A",id:"a",created_at:"1"}];
+  respond=(url,body)=>body.previous_run_id==="a"?{...diff,choices,previous_run_id:"a"}:
+    {choices,previous_run_id:"b",needs_previous:"类型不同。"};
+  context.resetComparison({source:"local_deterministic",run_id:"c"},true);
+  await context.loadComparison();
+  assert.equal($("compare-previous-label").hidden,false);
+  assert.equal($("compare-export").hidden,true);
+  assert.match($("compare-note").textContent,/切换上期/);
+  $("compare-previous").handlers.change({target:{value:"a"}});
+  await turn();
+  assert.equal($("compare-previous").value,"a");
+  assert.match(content($("compare-table")),/\+20/);
+  assert.equal($("compare-export").hidden,false);
+
+  const reused={run_id:"new-run",columns:[{key:"city",label:"城市"},{key:"amount",label:"金额"}]};
+  state.agentTask.record={version_kind:"reuse",result:reused,parent_id:"original",proposal_id:"child"};
+  state.result=reused;
+  context.resetComparison(reused,true);
+  respond=(url,body)=>body.key_columns?.length?diff:{needs_keys:true};
+  await context.loadComparison();
+  assert.equal($("compare-keys").hidden,false);
+  assert.equal($("compare-export").hidden,true);
+  const list=$("compare-key-list");
+  list.querySelectorAll=()=>[list.children[0].children[0]];
+  click($("compare-apply"));
+  await turn();
+  assert.deepEqual(requests.at(-1).body,{run_id:"new-run",proposal_id:"child",
+    previous_proposal_id:"original",key_columns:["city"]});
+  assert.equal($("compare-export").hidden,false);
+  list.handlers.change();
+  assert.equal($("compare-export").hidden,true);
+  assert.equal($("compare-table").hidden,true);
+  console.log("GUI comparison: alternate history, explicit Agent keys and stale export controls passed");
 })().catch(error=>{console.error(error);process.exitCode=1;});
