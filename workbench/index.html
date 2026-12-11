@@ -30,7 +30,20 @@
         <details class="paste-section"><summary>或从 Excel 粘贴数据</summary><label for="paste-data" class="small">包含表头，列之间用制表符分隔</label><textarea id="paste-data" rows="5" placeholder="渠道&#9;销售额&#9;退款额"></textarea><button id="paste-button" type="button" class="button secondary">读取粘贴数据</button></details>
         <div id="dataset-info" class="dataset-info" hidden><div class="dataset-name" id="dataset-name"></div><p id="dataset-size" class="muted small"></p><div id="column-list" class="column-list"></div></div>
       </section>
-      <section class="plans-section" aria-labelledby="plans-heading"><div class="section-heading"><h2 id="plans-heading">我的分析方案</h2><span class="subtle-label">可复用</span></div><div id="plan-list"><p class="muted small">保存计算口径，下次换一张表继续用。</p></div></section>
+      <section class="plans-section" aria-labelledby="plans-heading">
+        <div class="section-heading"><h2 id="plans-heading">我的分析方案</h2><span class="subtle-label">可复用</span></div>
+        <form id="plan-filter" class="saved-filter" hidden>
+          <input id="plan-query" type="search" placeholder="方案名称" aria-label="按方案名称查找" autocomplete="off" maxlength="80">
+          <button type="submit" class="text-button">查找</button>
+          <button type="button" class="text-button" id="plan-clear">清除</button>
+        </form>
+        <div class="history-pages" id="plan-pages" hidden>
+          <button id="plan-prev" type="button" class="text-button">上一页</button>
+          <span id="plan-count" role="status" class="muted small"></span>
+          <button id="plan-next" type="button" class="text-button">下一页</button>
+        </div>
+        <div id="plan-list"><p class="muted small">保存计算口径，下次换一张表继续用。</p></div>
+      </section>
       <details class="agent-history" id="agent-history">
         <summary>协作任务 <span class="subtle-label">历史与复用</span></summary>
         <form id="history-filter">
@@ -56,7 +69,20 @@
         <p id="history-warning" class="inline-warning small" role="status" hidden></p>
         <div id="agent-task-list"><p class="muted small">已保存任务将在这里显示。</p></div>
       </details>
-      <details class="recent-runs"><summary>最近结果 <span class="subtle-label">已保存的运行</span></summary><div id="run-list"><p class="muted small">运行完成后，可在这里重新查看结果。</p></div></details>
+      <details class="recent-runs">
+        <summary>最近结果 <span class="subtle-label">已保存的运行</span></summary>
+        <form id="run-filter" class="saved-filter" hidden>
+          <input id="run-query" type="search" placeholder="运行名称" aria-label="按运行名称查找" autocomplete="off" maxlength="200">
+          <button type="submit" class="text-button">查找</button>
+          <button type="button" class="text-button" id="run-clear">清除</button>
+        </form>
+        <div class="history-pages" id="run-pages" hidden>
+          <button id="run-prev" type="button" class="text-button">上一页</button>
+          <span id="run-count" role="status" class="muted small"></span>
+          <button id="run-next" type="button" class="text-button">下一页</button>
+        </div>
+        <div id="run-list"><p class="muted small">运行完成后，可在这里重新查看结果。</p></div>
+      </details>
       <div class="local-note"><span aria-hidden="true">○</span><p>表格在本机处理。<br>当前仅支持合成数据试用。</p></div>
     </aside>
     <main id="analysis" class="main-area">
@@ -217,6 +243,14 @@
           <div class="compare-controls">
             <label id="compare-previous-label" hidden>上期结果<select id="compare-previous"></select></label>
             <label id="compare-metric-label" hidden>指标<select id="compare-metric"></select></label>
+            <label id="compare-sort-label" hidden>按变化额排序
+              <select id="compare-sort">
+                <option value="original">原顺序</option>
+                <option value="absolute">绝对值从大到小</option>
+                <option value="asc">变化额升序</option>
+                <option value="desc">变化额降序</option>
+              </select>
+            </label>
             <button type="button" id="compare-export" class="button secondary" hidden>导出全部差异 CSV</button>
           </div>
           <fieldset id="compare-keys" hidden>

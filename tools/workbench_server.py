@@ -842,14 +842,7 @@ class Store:
         _fail('未知 Agent 操作。')
 
     def plans(self):
-        result = []
-        for path in sorted((self.root / 'plans').glob('*.json'), key=lambda p: p.stat().st_mtime, reverse=True)[:100]:
-            try:
-                if path.stat().st_size <= MAX_INPUT:
-                    result.append(_json(path.read_bytes()))
-            except (ValueError, OSError):
-                continue
-        return result
+        return list(self._saved_items('plans', limit=100))
 
     def save_plan(self, payload):
         from tools.workbench_analysis import validate_spec
@@ -866,14 +859,37 @@ class Store:
             return record
 
     def history(self):
-        results = []
-        for path in sorted((self.root / 'metadata').glob('*.json'), key=lambda p: p.stat().st_mtime, reverse=True)[:30]:
+        return list(self._saved_items('runs', limit=30))
+
+    def _saved_items(self, kind, limit=None):
+        # Bootstrap keeps its existing caps. Only explicit list requests scan
+        # older metadata, and neither path opens a run or recovers its ledger.
+        folder, keys = (('plans', ('id', 'name', 'spec')) if kind == 'plans'
+                        else ('metadata', ('id', 'name', 'created_at', 'status')))
+        paths = (self.root / folder).glob('*.json')
+        for path in sorted(paths, key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)[:limit]:
             try:
+                if path.is_symlink() or path.stat().st_size > MAX_INPUT:
+                    continue
                 item = _json(path.read_bytes())
-                results.append({k: item[k] for k in ('id', 'name', 'created_at', 'status')})
-            except (OSError, ValueError, KeyError):
+                if _id(item['id']) != path.stem or not isinstance(item['name'], str):
+                    continue
+                yield {k: item[k] for k in keys}
+            except (OSError, ValueError, KeyError, TypeError, RecursionError):
                 continue
-        return results
+
+    def saved_page(self, kind, query, page):
+        if page < 1 or len(query) > 200:
+            _fail('请检查查找名称和页码。', 'invalid_list_filter')
+        keyword, size = query.strip().casefold(), 10
+        items, total = [], 0
+        for item in self._saved_items(kind):
+            if keyword not in item['name'].casefold():
+                continue
+            if (page - 1) * size <= total < page * size:
+                items.append(item)
+            total += 1
+        return dict(items=items, total=total, page=page, page_size=size)
 
     def compare(self, payload):
         from tools.workbench_comparison import agent_comparison, local_comparison
@@ -992,6 +1008,10 @@ def make_server(store, port=0):
                     self.send(200, _bytes(store.external_agents.view()))
                 elif path.startswith('/api/agent/tasks/'):
                     self.send(200, _bytes(_wire(store.agent.get(path[len('/api/agent/tasks/'):]))))
+                elif path in {'/api/runs', '/api/plans'}:
+                    args = parse_qs(urlsplit(self.path).query, max_num_fields=2)
+                    page = store.saved_page(path[len('/api/'):], args.get('q', [''])[0], int(args.get('page', ['1'])[0]))
+                    self.send(200, _bytes(_wire(page)))
                 elif path.startswith('/api/runs/'):
                     self.send(200, _bytes(_wire(store.recover(path[len('/api/runs/'):]))))
                 elif path.startswith('/api/export/'):

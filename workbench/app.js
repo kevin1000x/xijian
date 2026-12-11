@@ -209,16 +209,72 @@ async function readFile(file){
   if(ext==="xlsx"){const bytes=new Uint8Array(await file.arrayBuffer());let binary="";for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));await importData({name:file.name,base64:btoa(binary),format:"xlsx"});}
   else await importData({name:file.name,text:await file.text(),format:ext});
 }
-function renderPlans(){
-  const container=$("plan-list");container.replaceChildren();
-  if(!state.plans.length){container.append(el("p","保存计算口径，下次换一张表继续用。","muted small"));return;}
-  state.plans.forEach(plan=>{const button=el("button",undefined,"plan-item");button.type="button";button.append(el("span",plan.name),el("span","↗"));button.addEventListener("click",()=>task(()=>{const spec=savedSpec(plan.spec);const ids=[...spec.metrics,...spec.derived].map(m=>Number(m.id.replace(/^\D+/,""))).filter(Number.isFinite);state.spec=spec;state.nextId=Math.max(state.nextId,...ids.map(id=>id+1));invalidate();renderBuilder();$("plan-name").value=plan.name;document.querySelector(".derived-block").open=state.spec.derived.length>0;document.querySelector(".filter-block").open=state.spec.filters.length>0;message(state.dataset?"已载入「"+plan.name+"」，确认口径后即可运行。":"已载入「"+plan.name+"」，请导入字段相同的新数据。 ");}));container.append(button);});
+function loadSavedPlan(plan){
+  const spec=savedSpec(plan.spec);
+  const ids=[...spec.metrics,...spec.derived].map(m=>Number(m.id.replace(/^\D+/,""))).filter(Number.isFinite);
+  state.spec=spec;
+  state.nextId=Math.max(state.nextId,...ids.map(id=>id+1));
+  invalidate();
+  renderBuilder();
+  $("plan-name").value=plan.name;
+  document.querySelector(".derived-block").open=spec.derived.length>0;
+  document.querySelector(".filter-block").open=spec.filters.length>0;
+  message(state.dataset?"已载入「"+plan.name+"」，确认口径后即可运行。":"已载入「"+plan.name+"」，请导入字段相同的新数据。");
 }
-function renderRuns(){
-  const container=$("run-list");container.replaceChildren();
-  if(!state.runs.length){container.append(el("p","运行完成后，可在这里重新查看结果。","muted small"));return;}
-  state.runs.slice(0,10).forEach(run=>{const button=el("button",undefined,"plan-item");button.type="button";button.append(el("span",run.name||"已保存的分析"),el("span","↗"));button.title=(run.name||"已保存的分析")+" · "+(run.created_at||"");button.addEventListener("click",()=>task(async()=>{const result=await api("/api/runs/"+encodeURIComponent(run.id));const successful=renderResult(result,run);message(successful?"已读取保存的运行结果，没有重新计算。当前编辑中的分析口径已保留。":"已读取历史运行记录；该运行没有得到可用结果，请查看状态与原因。",!successful);}));container.append(button);});
+async function openSavedRun(run){
+  const result=await api("/api/runs/"+encodeURIComponent(run.id));
+  const successful=renderResult(result,run);
+  message(successful?"已读取保存的运行结果，没有重新计算。当前编辑中的分析口径已保留。":"已读取历史运行记录；该运行没有得到可用结果，请查看状态与原因。",!successful);
 }
+function savedList(kind,open,empty){
+  const query=$(kind+"-query"),list=$(kind+"-list");
+  let page=1,keyword="",request=0;
+  function render(rows,more){
+    $(kind+"-filter").hidden=!rows.length&&!keyword;
+    $(kind+"-pages").hidden=page===1&&!more&&!keyword;
+    $(kind+"-prev").hidden=page===1;
+    $(kind+"-next").hidden=!more;
+    $(kind+"-count").textContent="第 "+page+" 页";
+    list.replaceChildren();
+    if(!rows.length)list.append(el("p",keyword?"没有匹配的记录。":empty,"muted small"));
+    for(const item of rows){
+      const button=el("button",undefined,"plan-item"),label=el("span",item.name||"已保存的分析");
+      button.type="button";
+      if(item.created_at){
+        label.append(el("time",item.created_at.replace("T"," ").slice(0,19),"muted small"));
+        button.title=item.name+" · "+item.created_at;
+      }
+      button.append(label,el("span","↗"));
+      button.addEventListener("click",()=>task(()=>open(item)));
+      list.append(button);
+    }
+  }
+  async function load(target,q){
+    const serial=++request;
+    try{
+      const data=await api("/api/"+kind+"s?"+new URLSearchParams({page:target,q}));
+      if(serial!==request)return;
+      page=data.page;
+      keyword=q;
+      render(data.items,page*data.page_size<data.total);
+    }catch(error){
+      if(serial===request)message(error.message,true);
+    }
+  }
+  $(kind+"-filter").addEventListener("submit",event=>{event.preventDefault();return load(1,query.value.trim());});
+  $(kind+"-clear").addEventListener("click",()=>{query.value="";return load(1,"");});
+  $(kind+"-prev").addEventListener("click",()=>load(page-1,keyword));
+  $(kind+"-next").addEventListener("click",()=>load(page+1,keyword));
+  return function showRecent(){
+    request++;
+    page=1;
+    keyword=query.value="";
+    const rows=state[kind+"s"];
+    render(rows.slice(0,10),rows.length>10);
+  };
+}
+const renderPlans=savedList("plan",loadSavedPlan,"保存计算口径，下次换一张表继续用。");
+const renderRuns=savedList("run",openSavedRun,"运行完成后，可在这里重新查看结果。");
 function renderResult(result,historical=null,submitted=null){
   const successful=result.status==="EXECUTED_UNVERIFIED"&&result.correctness==="NOT_EVALUATED";
   const unknown=result.status==="UNKNOWN_BLOCKED";
@@ -273,6 +329,8 @@ function clearDifferences(note) {
   $("compare-table").hidden = true;
   $("compare-table").replaceChildren();
   $("compare-metric-label").hidden = true;
+  $("compare-sort-label").hidden = true;
+  $("compare-sort").value = "original";
   $("compare-export").hidden = true;
   $("compare-toolbar").hidden = true;
   $("compare-export-view").hidden = true;
@@ -302,14 +360,20 @@ function selectComparisonMetric() {
 }
 
 function showDifferences(metric, group) {
-  const {columns, rows: allRows, row_groups} = comparison.data;
-  const rows = group === "all" ? allRows : row_groups[metric][group].map(i => allRows[i]);
-  comparison.view = {metric, group};
+  const {columns, rows: allRows, row_groups, row_orders} = comparison.data;
+  const sort = $("compare-sort").value;
+  // Filter the server's stable order without comparing string-encoded integers in JS.
+  const order = row_orders?.[metric]?.[sort];
+  const matches = group === "all" ? null : new Set(row_groups[metric][group]);
+  let indices = order;
+  if (matches) indices = order ? order.filter(i => matches.has(i)) : [...matches];
+  const rows = indices ? indices.map(i => allRows[i]) : allRows;
+  comparison.view = {metric, group, sort};
   for (const button of $("compare-filters").children) {
     button.setAttribute("aria-pressed", String(button.dataset.group === group));
   }
   const download = $("compare-export-view");
-  download.hidden = !rows.length || (group === "all" && comparison.data.metrics.length === 1);
+  download.hidden = !rows.length || (!order && group === "all" && comparison.data.metrics.length === 1);
   download.textContent = group === "all" ? "导出当前指标 CSV" : "导出当前筛选 CSV";
   const showPresence = rows.some(row => row.presence !== "两期都有");
   const visible = columns.filter(column => {
@@ -367,11 +431,12 @@ async function loadComparison() {
     picker.replaceChildren(...data.metrics.map((label, i) => new Option(label, String(i))));
     picker.selectedIndex = data.metrics.length - 1;
     $("compare-metric-label").hidden = false;
+    $("compare-sort-label").hidden = !data.row_orders || data.rows.length < 2;
     picker.disabled = data.metrics.length === 1;
     $("compare-export").hidden = false;
     const source = data.choices ? "" : "与原任务 " + view.request.previous_proposal_id.slice(0, 8) + " 比较。";
     const limit = data.limit ? "仅比较各期前 " + data.limit + " 行。" : "";
-    $("compare-note").textContent = source + limit + "变化额为本期减上期。缺失或为空时显示 —。";
+    $("compare-note").textContent = source + limit + "变化额为本期减上期。缺失或为空时显示 —，按变化额排序时排在末尾。";
     selectComparisonMetric();
   } catch (error) {
     if (comparison === view) clearDifferences(error.message);
@@ -385,6 +450,9 @@ $("compare-previous").addEventListener("change", event => {
   loadComparison();
 });
 $("compare-metric").addEventListener("change", selectComparisonMetric);
+$("compare-sort").addEventListener("change", () => {
+  if (comparison.data) showDifferences(comparison.view.metric, comparison.view.group);
+});
 $("compare-key-list").addEventListener("change", () => {
   comparison = {...comparison, loading: false, request: {...comparison.request, key_columns: []}};
   clearDifferences("选择完成后，按所选列重新比较。");
@@ -450,7 +518,7 @@ $("run-button").addEventListener("click",()=>task(async()=>{
   if(!state.preview||state.preview.revision!==state.revision)throw new Error("数据或口径已变化，请重新查看分析口径。");
   const revision=state.revision,preview=state.preview,submitted={dataset_id:state.dataset.dataset_id,name:state.dataset.name,spec:clone(preview.spec),revision};state.preview=null;$("confirmation").hidden=true;
   const result=await api("/api/run",{dataset_id:state.dataset.dataset_id,spec:preview.spec,confirmation:preview.confirmation});
-  if(revision!==state.revision)return;const successful=renderResult(result,null,submitted);state.runs=[{id:result.run_id,name:state.dataset.name,created_at:new Date().toISOString(),status:result.status},...state.runs.filter(run=>run.id!==result.run_id)];renderRuns();message(successful?"分析完成。可以导出结果，或保存口径供下次复用。":result.status==="UNKNOWN_BLOCKED"?"运行状态未知，已阻断重复执行。请保留运行编号并联系维护者检查。":"执行未成功，没有可用结果。请查看原因，调整数据或口径后重新确认。",!successful);
+  if(revision!==state.revision)return;const successful=renderResult(result,null,submitted);state.runs=[{id:result.run_id,name:state.dataset.name,created_at:new Date().toLocaleString("sv-SE"),status:result.status},...state.runs.filter(run=>run.id!==result.run_id)];renderRuns();message(successful?"分析完成。可以导出结果，或保存口径供下次复用。":result.status==="UNKNOWN_BLOCKED"?"运行状态未知，已阻断重复执行。请保留运行编号并联系维护者检查。":"执行未成功，没有可用结果。请查看原因，调整数据或口径后重新确认。",!successful);
 }));
 $("save-form").addEventListener("submit",event=>{event.preventDefault();task(async()=>{const name=$("plan-name").value.trim();if(!name)throw new Error("请填写分析方案名称。");if(!state.resultContext?.spec||state.resultContext.historical||state.resultContext.revision!==state.revision)throw new Error("当前草稿尚未运行，不能作为所示结果的方案保存。");const plan=await api("/api/plans",{name,dataset_id:state.resultContext.dataset_id,spec:clone(state.resultContext.spec)});state.plans=[plan,...state.plans.filter(item=>item.id!==plan.id)];renderPlans();message("已保存「"+name+"」。换一张字段相同的表即可再次使用。");});});
 for (const name of resultViews) $(name + "-tab").addEventListener("click", () => switchTab(name));

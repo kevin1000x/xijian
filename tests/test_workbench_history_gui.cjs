@@ -15,14 +15,26 @@ const click=n=>n.handlers.click();
 const item={proposal_id:"abc12345-old",status:"EXECUTED_UNVERIFIED",alias:"",updated_at:"2026-12-02T03:04:05",reusable:true};
 const history=(page=1)=>({tasks:[item],statuses:[item.status],total:21,page,page_size:20,unreadable:1});
 const record={proposal_id:item.proposal_id,status:item.status,candidate_sha256:"pin",result:{status:item.status,run_id:"old-run"}};
+const runs=Array.from({length:35},(_,i)=>({id:"local-"+i,name:(i===34?"Archive":"Run")+" "+i,
+  created_at:"2026-01-02 12:34:56",status:"EXECUTED_UNVERIFIED"}));
+const plans=Array.from({length:105},(_,i)=>({id:"plan-"+i,name:(i===104?"Archive":"Plan")+" "+i,
+  spec:{version:1,metrics:[{id:"m1",op:"count",label:"Count "+i}]}}));
 let respond=(url,body)=>{
+  if(url.pathname==="/api/bootstrap")return {runs:runs.slice(0,30),plans:plans.slice(0,100)};
+  if(["/api/runs","/api/plans"].includes(url.pathname)){
+    const page=Number(url.searchParams.get("page")),q=url.searchParams.get("q");
+    const matches=(url.pathname==="/api/runs"?runs:plans).filter(r=>r.name.includes(q));
+    return {items:matches.slice(10*(page-1),10*page),page,page_size:10,total:matches.length};
+  }
+  if(url.pathname==="/api/runs/local-34")return {status:"EXECUTED_UNVERIFIED",
+    correctness:"NOT_EVALUATED",source:"local_deterministic",run_id:"local-34",columns:[],rows:[]};
   if(url.pathname==="/api/agent/history")return history(Number(url.searchParams.get("page")));
   if(url.pathname==="/api/agent/tasks/"+item.proposal_id)return record;
   if(url.pathname==="/api/agent/alias")return {proposal_id:body.proposal_id,alias:item.alias=body.alias};
   return {};
 };
 const context={document:{getElementById:$,createElement:node,querySelector:$,querySelectorAll:()=>[],body:node("body")},
-  window:{setTimeout(){},clearTimeout(){}},AbortController,URLSearchParams,console,
+  window:{setTimeout(){},clearTimeout(){},matchMedia(){return {matches:true};}},AbortController,URLSearchParams,console,
   fetch:async(path,options)=>{
     const url=new URL(path,"http://localhost"),body=options.body&&JSON.parse(options.body);
     requests.push({url,body});
@@ -35,6 +47,35 @@ const state=vm.runInContext("state",context);
 const turn=()=>new Promise(resolve=>setImmediate(resolve));
 (async()=>{
   await turn();
+  assert(!requests.some(r=>["/api/runs","/api/plans"].includes(r.url.pathname)),
+    "startup should only use bounded bootstrap data for both lists");
+  const draft={version:1,metrics:[{id:"m2",op:"count",label:"Edited"}]};
+  state.spec=draft;
+  for(const kind of ["run","plan"]){
+    const list=$(kind+"-list");
+    assert.equal(list.children.length,10);
+    if(kind==="run")assert.match(content(list),/2026-01-02 12:34/);
+    await click($(kind+"-next"));
+    assert.match(content(list.children[0]),/ 10/);
+    await click($(kind+"-prev"));
+    assert.match(content(list.children[0]),/ 0/);
+    $(kind+"-query").value="Archive";
+    await $(kind+"-filter").handlers.submit({preventDefault(){}});
+    assert.equal(list.children.length,1);
+    assert.match(content(list),/Archive/);
+    assert.equal(state.spec,draft,"browsing doesn't change the editor");
+    await click(list.children[0]);
+    if(kind==="run"){
+      assert.equal(state.result.run_id,"local-34");
+      assert.equal(state.resultContext.historical,true);
+      assert.equal(state.spec,draft,"reading a saved result preserves the current draft");
+    }else assert.equal(state.spec.metrics[0].label,"Count 104","only explicit plan selection loads a definition");
+    await click($(kind+"-clear"));
+    assert.equal($(kind+"-query").value,"");
+    assert.equal(list.children.length,10);
+  }
+  assert(!requests.some(r=>r.body),"list browsing never runs a saved analysis");
+  console.log("GUI local lists: bounded startup, names, paging, draft preservation and plan selection passed");
   assert.match(content($("agent-task-list")),/2026-12-02.*abc12345.*复用/);
   assert.match(content($("history-warning")),/1.*无法读取/);
   const initial=requests.length;

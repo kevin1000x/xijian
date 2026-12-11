@@ -154,20 +154,36 @@ def _metric_values(before, after):
     return before, after, change
 
 
+def _delta_orders(rows, metric):
+    """Compute permutations before large integers are sent to the browser as strings."""
+    values = [row['delta%d' % metric] for row in rows]
+    present = [i for i, value in enumerate(values) if value is not None]
+    missing = [i for i, value in enumerate(values) if value is None]
+    return {
+        'absolute': sorted(present, key=lambda i: abs(values[i]), reverse=True) + missing,
+        'asc': sorted(present, key=values.__getitem__) + missing,
+        'desc': sorted(present, key=values.__getitem__, reverse=True) + missing,
+    }
+
+
 def export_view(result, view):
     """Project only a server-computed subset of a newly recovered comparison."""
     groups = result.get('row_groups', [])
-    if (not isinstance(view, dict) or set(view) != {'metric', 'group'}
+    if (not isinstance(view, dict) or set(view) - {'sort'} != {'metric', 'group'}
             or type(view['metric']) is not int or not 0 <= view['metric'] < len(groups)
-            or not isinstance(view['group'], str)):
-        raise WorkbenchError('invalid_view', '请重新选择指标和变化类型。')
+            or not isinstance(view['group'], str)
+            or view.get('sort', 'original') not in ('original', 'absolute', 'asc', 'desc')):
+        raise WorkbenchError('invalid_view', '请重新选择指标、变化类型和排序。')
     metric, group = view['metric'], view['group']
     rows = result['rows']
+    order = view.get('sort', 'original')
+    indices = range(len(rows)) if order == 'original' else result['row_orders'][metric][order]
     if group != 'all':
-        indices = groups[metric].get(group)
-        if indices is None:
+        if group not in groups[metric]:
             raise WorkbenchError('invalid_view', '请重新选择指标和变化类型。')
-        rows = [rows[index] for index in indices]
+        allowed = set(groups[metric][group])
+        indices = [index for index in indices if index in allowed]
+    rows = [rows[index] for index in indices]
     columns = [column for column in result['columns'] if 'metric' not in column or column['metric'] == metric]
     return {'status': result['status'], 'columns': columns, 'rows': rows}
 
@@ -222,4 +238,5 @@ def compare_tables(previous, current, keys):
         rows.append(row)
     return {'status': 'EXECUTED_UNVERIFIED', 'correctness': 'NOT_EVALUATED',
             'columns': columns, 'rows': rows, 'metrics': [c['label'] for c in metrics],
-            'row_groups': row_groups}
+            'row_groups': row_groups,
+            'row_orders': [_delta_orders(rows, i) for i in range(len(metrics))]}

@@ -234,3 +234,83 @@ def test_local_examples_after_reopening_store(tmp_path):
         result = store.run(dict(payload, confirmation=store.preview(payload)['confirmation']))
     comparison = Store(tmp_path).compare({'run_id': result['run_id']})
     assert {r['key0']: r['delta2'] for r in comparison['rows']} == {'North': 20, 'South': 45, 'East': 0}
+
+
+def test_comparison_supplies_stable_exact_delta_order_before_json_conversion():
+    from tools.workbench_comparison import agent_comparison
+    from tools.workbench_server import _wire
+
+    big = 2**60
+    before = table([('A', 0), ('B', 0), ('C', 0), ('D', 0), ('E', 8), ('F', None), ('Old', 1)])
+    after = table([('A', big), ('New', 99), ('B', -(big + 1)), ('C', big + 1),
+                   ('F', 9), ('D', big), ('E', 8)])
+    result = _wire(agent_comparison(agent_pair(before, after), 'B', 'A', 'new', ['g0']))
+    assert result['rows'][0]['delta0'] == str(big)
+    assert result['rows'][3]['delta0'] == str(big + 1)
+    assert [row['key0'] for row in result['rows']] == ['A', 'New', 'B', 'C', 'F', 'D', 'E', 'Old']
+    assert result['row_orders'][0] == {
+        'absolute': [2, 3, 0, 5, 6, 1, 4, 7],
+        'asc': [2, 6, 0, 5, 3, 1, 4, 7],
+        'desc': [3, 0, 5, 6, 2, 1, 4, 7],
+    }
+
+
+def test_sorted_local_csv_applies_metric_and_group_without_changing_full_export(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from test_workbench_analysis import spec
+    from test_workbench_history import gui
+    from tools.workbench_server import Store
+
+    if os.name != 'nt':
+        monkeypatch.setattr('tools.local_synthetic_workflow._Writer', nullcontext)
+    store = Store(tmp_path)
+    before = table([('A', 12), ('B', 1), ('C', 5), ('D', 1)])
+    after = table([('C', 4), ('A', 15), ('B', 2), ('D', 1)])
+    saved = {}
+    for day, result, units in [(1, before, [0, 0, 0, 0]), (2, after, [2, 1, 3, None])]:
+        key = str(uuid.uuid4())
+        meta = dict(id=key, name=str(day), spec=spec(), status='EXECUTED_UNVERIFIED',
+                    created_at='2026-12-0%d' % day)
+        (tmp_path / 'metadata' / (key + '.json')).write_text(json.dumps(meta))
+        result['columns'].append({'key': 'm1', 'label': '件数', 'type': 'integer'})
+        for row, count in zip(result['rows'], units):
+            row['m1'] = count
+        saved[key] = (dict(result, run_id=key), spec())
+    monkeypatch.setattr(analysis, 'recover_with_spec', lambda path: saved[path.name])
+
+    request = dict(run_id=key, previous_run_id=next(iter(saved)))
+    with gui(store) as call:
+        comparison = call('/api/compare', request)
+        assert comparison['row_orders'][1]['desc'] == [2, 0, 1, 3]
+        path = '/api/compare/export'
+        full = call(path, request)
+        assert [row[0] for row in list(csv.reader(io.StringIO(full)))[1:]] == ['C', 'A', 'B', 'D']
+        for metric, group, order, expected in [
+            (0, 'changed', 'absolute', ['A', 'C', 'B']),
+            (0, 'up', 'asc', ['B', 'A']),
+            (1, 'all', 'desc', ['B', 'C', 'A', 'D']),
+            (1, 'all', 'original', ['C', 'A', 'B', 'D']),
+            (1, 'down', 'absolute', []),
+        ]:
+            view = dict(metric=metric, group=group, sort=order)
+            filtered = call(path, dict(request, view=view))
+            header, *rows = csv.reader(io.StringIO(filtered))
+            assert header[-1] == '变化额 · ' + ('件数' if metric else '净额')
+            assert [row[0] for row in rows] == expected
+        assert call(path, request) == full
+        for bad in ['x', 'ASC', '', None, {}, [], False, 0]:
+            payload = dict(request, view=dict(metric=0, group='all', sort=bad))
+            assert call(path, payload, expected=400)['error']['code'] == 'invalid_view'
+
+
+def test_agent_mixed_numeric_ties_keep_input_order_for_the_reported_delta():
+    from tools.workbench_comparison import agent_comparison, export_view
+
+    big = 2**60
+    before = table([('A', 1.5), ('B', .5), ('C', .5)])
+    after = table([('A', big), ('B', big), ('C', big + 512)])
+    before['columns'][1]['type'] = after['columns'][1]['type'] = 'number'
+    result = agent_comparison(agent_pair(before, after), 'B', 'A', 'new', ['g0'])
+    ordered = export_view(result, dict(metric=0, group='up', sort='desc'))
+    assert [row['delta0'] for row in ordered['rows']] == [float(big + 512), float(big), float(big)]
+    assert [row['key0'] for row in ordered['rows']] == ['C', 'A', 'B']
