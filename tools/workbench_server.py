@@ -6,12 +6,14 @@ import hashlib
 import hmac
 import importlib.util
 import io
+from itertools import islice
 import json
 import math
 import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import threading
 import time
 import uuid
@@ -842,7 +844,7 @@ class Store:
         _fail('未知 Agent 操作。')
 
     def plans(self):
-        return list(self._saved_items('plans', limit=100))
+        return list(islice(self._saved_items('plans'), 100))
 
     def save_plan(self, payload):
         from tools.workbench_analysis import validate_spec
@@ -859,15 +861,22 @@ class Store:
             return record
 
     def history(self):
-        return list(self._saved_items('runs', limit=30))
+        return list(islice(self._saved_items('runs'), 30))
 
-    def _saved_items(self, kind, limit=None):
-        # Bootstrap keeps its existing caps. Only explicit list requests scan
-        # older metadata, and neither path opens a run or recovers its ledger.
+    def _saved_items(self, kind):
+        # Count only readable records towards the bootstrap caps. Neither list
+        # opens a run or recovers its ledger.
         folder, keys = (('plans', ('id', 'name', 'spec')) if kind == 'plans'
                         else ('metadata', ('id', 'name', 'created_at', 'status')))
-        paths = (self.root / folder).glob('*.json')
-        for path in sorted(paths, key=lambda p: (p.lstat().st_mtime_ns, p.name), reverse=True)[:limit]:
+        paths = []
+        for path in (self.root / folder).glob('*.json'):
+            try:
+                info = path.lstat()
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode) and info.st_size <= MAX_INPUT:
+                paths.append((info.st_mtime_ns, path.name, path))
+        for _, _, path in sorted(paths, reverse=True):
             try:
                 if path.is_symlink() or path.stat().st_size > MAX_INPUT:
                     continue

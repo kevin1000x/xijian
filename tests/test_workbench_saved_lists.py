@@ -47,6 +47,29 @@ def test_malformed_run_time_cannot_break_other_saved_lists(tmp_path):
         assert call('/api/runs?q=same')['items'] == [good]
 
 
+def test_unreadable_metadata_does_not_hide_valid_older_runs(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    folder = tmp_path / 'metadata'
+    key = str(uuid.uuid4())
+    record = dict(id=key, name='可用', status='EXECUTED_UNVERIFIED', created_at='2026-01-10')
+    oldest = folder / (key + '.json')
+    oldest.write_text(json.dumps(record))
+    os.utime(oldest, (1000000000, 1000000000))
+    for _ in range(30):
+        (folder / (str(uuid.uuid4()) + '.json')).write_text('{')
+    assert store.history() == [record]
+
+    vanished = folder / (str(uuid.uuid4()) + '.json')
+    vanished.touch()
+    original = type(vanished).lstat
+    def read_stat(path):
+        if path == vanished:
+            raise FileNotFoundError()
+        return original(path)
+    monkeypatch.setattr(type(vanished), 'lstat', read_stat)
+    assert store.saved_page('runs', '', 1)['items'] == [record]
+
+
 def test_plan_search_reaches_oldest_plan_and_preserves_its_saved_definition(tmp_path):
     store = Store(tmp_path)
     data = store.import_table({'text': '金额\n7\n9'})
