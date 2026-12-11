@@ -4,8 +4,8 @@
     python -m pytest -q tests/browser_saved_workbench.py
 
 Set XIJIAN_CHROMIUM to a system Chromium executable to skip the browser install.
-Each test uses a fresh profile and temporary Store. Only ledger recovery and,
-outside Windows, the OS writer lock are substituted. No worker or model is used.
+Each test uses a fresh profile and temporary Store. Historical results and the
+non-Windows writer lock use test doubles. No worker or model is used.
 """
 from contextlib import contextmanager
 import csv
@@ -16,7 +16,7 @@ import uuid
 
 from playwright.sync_api import expect, sync_playwright
 
-from test_result_comparison import table
+from test_result_comparison import agent_pair, table
 from test_workbench_analysis import spec
 from test_workbench_history import gui, single_process_writer
 from tools import workbench_analysis as analysis
@@ -129,6 +129,40 @@ def test_find_earlier_baseline_beyond_recent_runs(tmp_path, monkeypatch):
         assert page.evaluate('document.documentElement.scrollWidth') == 375
 
 
+def test_reused_program_requires_a_choice_for_differing_labels(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    records = agent_pair(table([('华东', 13)]), table([('华南', 6)]))
+    parent, child, run = [str(uuid.uuid4()) for _ in range(3)]
+    original, reuse = records['A'], records['B']
+    original.update(id=parent)
+    reuse.update(id=child, proposal_id=child, parent_id=parent, reused_from=parent)
+    reuse['result'].update(run_id=run, source='local_test_double')
+    records.update({parent: original, child: reuse})
+    monkeypatch.setattr(store.agent, 'get', records.get)
+    with workbench(store) as page:
+        # Start from a synthetic completed task. Comparison and both CSVs use the loopback API.
+        page.evaluate("""record => {
+            state.agentTask = {record};
+            renderResult(record.result, {name: '复用结果'});
+        }""", reuse)
+        page.locator('#compare-tab').click()
+        expect(page.locator('#compare-note')).to_contain_text('文本列不同')
+        expect(page.locator('#compare-export')).to_be_hidden()
+        region = page.get_by_role('checkbox', name='地区', exact=True)
+        region.check()
+        page.locator('#compare-apply').click()
+        rows = page.locator('#compare-table tbody tr')
+        expect(rows).to_have_count(2)
+        aligned = download_csv(page, '#compare-export')
+        assert aligned[1:] == [['华南', '仅本期', '', '6', ''], ['华东', '仅上期', '13', '', '']]
+        page.locator('#compare-total').click()
+        expect(region).not_to_be_checked()
+        expect(rows).to_have_count(1)
+        assert download_csv(page, '#compare-export')[1] == ['两期都有', '13', '6', '-7']
+        region.check()
+        expect(page.locator('#compare-export')).to_be_hidden()
+
+
 def test_comparison_pages_and_csv_exports(tmp_path, monkeypatch):
     store = Store(tmp_path)
     names = [f'区域-{i:03}' if i < 206 else f'门店-{i:03}' for i in range(225)]
@@ -143,11 +177,19 @@ def test_comparison_pages_and_csv_exports(tmp_path, monkeypatch):
         search = page.locator('#compare-query')
         search.fill('区域')
         page.locator('#compare-filters').get_by_text('增加 205', exact=True).click()
+        table_panel = page.locator('#compare-table')
+        next_page = page.locator('#compare-next')
+        previous_page = page.locator('#compare-prev')
+        next_page.focus()
         for index, (first, count) in enumerate([(205, 100), (105, 100), (5, 5)]):
             if index:
-                page.locator('#compare-next').click()
+                page.keyboard.press('Enter')
             expect(rows).to_have_count(count)
             expect(rows.first).to_contain_text(f'区域-{first:03}')
+        expect(next_page).to_be_hidden()
+        expect(table_panel).to_be_focused()
+        page.keyboard.press('Tab')
+        expect(previous_page).to_be_focused()
 
         header, *filtered = download_csv(page, '#compare-export-view')
         assert len(header) == 5 and header[-1] == '变化额 · 净额'
@@ -156,6 +198,15 @@ def test_comparison_pages_and_csv_exports(tmp_path, monkeypatch):
         header, *complete = download_csv(page, '#compare-export')
         assert len(header) == 11
         assert [row[0] for row in complete] == names
+
+        previous_page.press('Enter')
+        expect(rows.first).to_contain_text('区域-105')
+        page.keyboard.press('Enter')
+        expect(rows.first).to_contain_text('区域-205')
+        expect(previous_page).to_be_hidden()
+        expect(table_panel).to_be_focused()
+        page.keyboard.press('Tab')
+        expect(next_page).to_be_focused()
 
         search.fill('无此分组')
         expect(page.locator('#compare-count')).to_contain_text('没有匹配')

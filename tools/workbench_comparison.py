@@ -1,4 +1,5 @@
 """Local-only comparison of verified run records. No execution or provider calls."""
+from collections import Counter
 from fractions import Fraction
 import json
 import math
@@ -112,7 +113,33 @@ def _completed(agent, task_id):
     return record
 
 
-def agent_comparison(agent, task_id, previous_id, run_id, keys):
+def distinct_labels(items, reserved=()):
+    """Reserve original names so a generated suffix cannot displace another column."""
+    counts = Counter(item['label'] for item in items)
+    used = set(counts).union(reserved)
+    labels = []
+    for item in items:
+        label = item['label']
+        if counts[label] > 1 or label in reserved:
+            stem = label + '（' + item['key'] + '）'
+            label = stem
+            n = 2
+            while label in used:
+                label = stem + ' ' + str(n)
+                n += 1
+            used.add(label)
+        labels.append(label)
+    return labels
+
+
+def _ask_for_keys(columns, **details):
+    prompt = dict(needs_keys=True, **details)
+    if len({column['label'] for column in columns}) < len(columns):
+        prompt['key_labels'] = distinct_labels(columns)
+    return prompt
+
+
+def agent_comparison(agent, task_id, previous_id, run_id, keys, *, as_total=False):
     current = _completed(agent, task_id)
     if (current.get('version_kind') != 'reuse' or current.get('parent_id') != previous_id
             or current.get('reused_from') != previous_id or current['result']['run_id'] != run_id):
@@ -123,8 +150,15 @@ def agent_comparison(agent, task_id, previous_id, run_id, keys):
             or current.get('reused_approval_sha256') != previous['proposal_sha256']):
         raise WorkbenchError('different_program', '两次运行的程序或批准材料不一致。')
     before, after = previous['result'], current['result']
-    if keys == [] and (len(before['rows']) != 1 or len(after['rows']) != 1):
-        return {'needs_keys': True}
+    if keys == []:
+        if len(before['rows']) != 1 or len(after['rows']) != 1:
+            return _ask_for_keys(after['columns'])
+        # A single row may still describe a different region, shop or product.
+        # Only the user can say whether differing labels denote period totals.
+        if before['columns'] == after['columns'] and as_total is not True:
+            if any(before['rows'][0][c['key']] != after['rows'][0][c['key']]
+                   for c in after['columns'] if c['type'] == 'string'):
+                return _ask_for_keys(after['columns'], different_labels=True)
     return compare_tables(before, after, keys)
 
 
@@ -223,12 +257,17 @@ def compare_tables(previous, current, keys):
 
     old = _index(previous['rows'], keys)
     new = _index(current['rows'], keys)
-    columns = [dict(by_key[key], key='key%d' % i) for i, key in enumerate(keys)]
-    columns.append({'key': 'presence', 'label': '分组状态', 'type': 'string'})
+
+    metric_labels = distinct_labels(metrics)
+    columns = [{'key': 'presence', 'label': '分组状态', 'type': 'string'}]
     for i, metric in enumerate(metrics):
         for prefix, label in [('before', '上期'), ('after', '本期'), ('delta', '变化额')]:
             columns.append({'key': prefix + str(i), 'type': metric['type'],
-                            'label': label + ' · ' + metric['label'], 'metric': i})
+                            'label': label + ' · ' + metric_labels[i], 'metric': i})
+    key_columns = [by_key[key] for key in keys]
+    key_labels = distinct_labels(key_columns, {column['label'] for column in columns})
+    columns = [dict(column, key='key%d' % i, label=key_labels[i])
+               for i, column in enumerate(key_columns)] + columns
     # Index the original order, so the browser and a freshly verified export
     # use identical subsets without client-side arithmetic on large integers.
     row_groups = [{k: [] for k in ('changed', 'up', 'down', 'same', 'missing', 'new', 'old')}
@@ -256,7 +295,7 @@ def compare_tables(previous, current, keys):
             row_groups[i][bucket].append(len(rows))
         rows.append(row)
     return {'status': 'EXECUTED_UNVERIFIED', 'correctness': 'NOT_EVALUATED',
-            'columns': columns, 'rows': rows, 'metrics': [c['label'] for c in metrics],
+            'columns': columns, 'rows': rows, 'metrics': metric_labels,
             'row_groups': row_groups,
             'key_search_text': [[str(row['key%d' % i]) for i in range(len(keys))]
                                 for row in rows] if keys else [],

@@ -935,7 +935,7 @@ class Store:
         if 'proposal_id' in payload:
             return agent_comparison(self.agent, _id(payload['proposal_id']),
                                     _id(payload.get('previous_proposal_id')), run_id,
-                                    payload.get('key_columns', []))
+                                    payload.get('key_columns', []), as_total=payload.get('as_total', False))
         previous = _id(payload['previous_run_id']) if 'previous_run_id' in payload else None
         with self.lock:
             return local_comparison(self.root, run_id, previous)
@@ -962,7 +962,12 @@ def export_csv(result):
         if isinstance(value, str) and value.lstrip().startswith(('=', '+', '-', '@', '\t', '\r')):
             return "'" + value
         return '' if value is None else value
-    writer.writerow([cell(c['label']) for c in columns])
+    headers = [cell(c['label']) for c in columns]
+    if len(set(headers)) != len(headers):
+        # Formula escaping can make two initially distinct headers identical.
+        from tools.workbench_comparison import distinct_labels
+        headers = distinct_labels([dict(c, label=label) for c, label in zip(columns, headers)])
+    writer.writerow(headers)
     for row in result['rows']:
         writer.writerow([cell(row[c['key']]) for c in columns])
     return b'\xef\xbb\xbf' + stream.getvalue().encode('utf-8')

@@ -133,7 +133,42 @@ function search(value) {
   console.log("GUI comparison ordering and selected/export-all requests passed");
   await testLargeTable();
   await testBaselineSearch();
+  await testDifferingLabels();
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+async function testDifferingLabels() {
+  vm.runInContext(`
+    state.result = {run_id:"new", columns:[
+      {key:"city", label:"地区"}, {key:"branch", label:"地区"}, {key:"m", label:"金额"}]};
+    state.agentTask = {record:{result:state.result, version_kind:"reuse", proposal_id:"child", parent_id:"parent"}};
+    resetComparison(state.result, true);
+  `, context);
+  delete diff.choices;
+  delete diff.needs_previous;
+  diff.needs_keys = diff.different_labels = true;
+  diff.key_labels = ["地区（city）", "地区（branch）", "金额"];
+  await context.loadComparison();
+  const total = $("compare-total");
+  assert.equal(total.hidden, false);
+  assert.match($("compare-note").textContent, /文本.*不同/);
+  assert.equal($("compare-export").hidden, true);
+  assert.notEqual($("compare-key-list").children[0].children[1], $("compare-key-list").children[1].children[1]);
+  delete diff.needs_keys;
+  $("compare-total").handlers.click();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match($("compare-note").textContent, /单行汇总/);
+  await $("compare-export").handlers.click();
+  assert.equal(requests.at(-1).body.as_total, true);
+  $("compare-key-list").handlers.change();
+  assert.equal($("compare-export").hidden, true);
+  $("compare-key-list").querySelectorAll = () => [{value:"city"}];
+  $("compare-apply").handlers.click();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(requests.at(-1).body.key_columns, ["city"]);
+  assert.ok(!requests.at(-1).body.as_total);
+  context.resetComparison({source:"local_deterministic", run_id:"next"}, true);
+  assert.equal(total.hidden, true);
+}
 
 async function testBaselineSearch() {
   diff.choices = [

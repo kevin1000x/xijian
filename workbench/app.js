@@ -361,6 +361,7 @@ function resetComparison(result, successful) {
   comparison = {request, loading: false, data: null, choices: []};
   renderPreviousChoices();
   $("compare-keys").hidden = true;
+  $("compare-total").hidden = true;
   $("compare-key-list").replaceChildren();
   clearDifferences("");
 }
@@ -480,12 +481,14 @@ function showComparisonPage(page) {
     return;
   }
   const showPresence = indices.some(i => rows[i].presence !== "两期都有");
+  const keyLabels = new Set(columns.filter(c => c.metric === undefined).map(c => c.label));
   const visible = columns.filter(column => {
     if (column.key === "presence") return showPresence;
     return column.metric === undefined || column.metric === metric;
   }).map(column => {
     if (column.metric === undefined) return column;
-    return {...column, label: column.label.split(" · ")[0]};
+    const short = column.label.split(" · ")[0];
+    return keyLabels.has(short) ? column : {...column, label: short};
   });
   const delta = "delta" + metric;
   const formatted = indices.slice((page - 1) * size, page * size).map(i => {
@@ -508,17 +511,20 @@ async function loadComparison() {
     if (comparison !== view) return;
     if (data.needs_keys) {
       $("compare-keys").hidden = false;
+      $("compare-total").hidden = !data.different_labels;
       if (!$("compare-key-list").childElementCount) {
-        for (const column of state.result.columns) {
+        for (const [index, column] of state.result.columns.entries()) {
           const box = el("input");
           box.type = "checkbox";
           box.value = column.key;
           const label = el("label");
-          label.append(box, column.label);
+          label.append(box, data.key_labels?.[index] ?? column.label);
           $("compare-key-list").append(label);
         }
       }
-      $("compare-note").textContent = "两期将按所选列的值对齐，可组合多列。";
+      $("compare-note").textContent = data.different_labels
+        ? "两期的文本列不同。请选择对齐列。若两行是同一口径的汇总，可确认按单行汇总比较。"
+        : "两期将按所选列的值对齐，可组合多列。";
       return;
     }
     if (data.choices) {
@@ -539,7 +545,8 @@ async function loadComparison() {
     picker.disabled = data.metrics.length === 1;
     $("compare-export").hidden = false;
     const source = data.choices ? "" : "与原任务 " + view.request.previous_proposal_id.slice(0, 8) + " 比较。";
-    const limit = data.limit ? "仅比较各期前 " + data.limit + " 行。" : "";
+    const limit = view.request.as_total ? "按单行汇总比较，已忽略不同的文本列。" :
+      data.limit ? "仅比较各期前 " + data.limit + " 行。" : "";
     $("compare-note").textContent = source + limit + "变化额为本期减上期。缺失或为空时显示 —，按变化额排序时排在末尾。";
     selectComparisonMetric();
   } catch (error) {
@@ -566,20 +573,36 @@ function refreshDifferences() {
 }
 $("compare-sort").addEventListener("change", refreshDifferences);
 $("compare-query").addEventListener("input", refreshDifferences);
-$("compare-prev").addEventListener("click", () => showComparisonPage(comparison.page - 1));
-$("compare-next").addEventListener("click", () => showComparisonPage(comparison.page + 1));
+for (const [id, step] of [["compare-prev", -1], ["compare-next", 1]]) {
+  const button = $(id);
+  button.addEventListener("click", () => {
+    const hadFocus = document.activeElement === button;
+    showComparisonPage(comparison.page + step);
+    if (hadFocus && button.hidden) $("compare-table").focus();
+  });
+}
 $("compare-clear").addEventListener("click", () => {
   $("compare-query").value = "";
   refreshDifferences();
   $("compare-query").focus();
 });
+function comparisonWithKeys(keys) {
+  const request = {...comparison.request, key_columns: keys};
+  delete request.as_total;
+  return request;
+}
 $("compare-key-list").addEventListener("change", () => {
-  comparison = {...comparison, loading: false, request: {...comparison.request, key_columns: []}};
+  comparison = {...comparison, loading: false, request: comparisonWithKeys([])};
   clearDifferences("选择完成后，按所选列重新比较。");
+});
+$("compare-total").addEventListener("click", () => {
+  for (const box of $("compare-key-list").querySelectorAll("input:checked")) box.checked = false;
+  comparison.request = {...comparison.request, key_columns: [], as_total: true};
+  loadComparison();
 });
 $("compare-apply").addEventListener("click", () => {
   const selected = $("compare-key-list").querySelectorAll("input:checked");
-  comparison.request = {...comparison.request, key_columns: Array.from(selected, box => box.value)};
+  comparison.request = comparisonWithKeys(Array.from(selected, box => box.value));
   loadComparison();
 });
 async function exportComparison(currentView) {

@@ -35,6 +35,56 @@ def test_local_comparison_aligns_groups_and_preserves_missing_values():
     assert result['correctness'] == 'NOT_EVALUATED'
 
 
+def test_comparison_labels_keep_group_keys_distinct_from_generated_csv_columns():
+    from tools.workbench_comparison import compare_tables, export_view
+    from tools.workbench_server import export_csv
+
+    # The source names are unique, but two also name generated columns. The
+    # third already uses the suffix that would normally distinguish the second.
+    columns = [
+        dict(key='g0', label='分组状态', type='string'),
+        dict(key='g1', label='上期 · 毛利 · 直营', type='string'),
+        dict(key='g2', label='上期 · 毛利 · 直营（g1）', type='string'),
+        dict(key='m1', label='毛利 · 直营', type='integer'),
+    ]
+    before = dict(status='EXECUTED_UNVERIFIED', columns=columns,
+                  rows=[dict(g0='华东', g1='杭州', g2='一店', m1=13)])
+    after = dict(before, rows=[dict(before['rows'][0], m1=6)])
+    result = compare_tables(before, after, ['g0', 'g1', 'g2'])
+    labels = [column['label'] for column in result['columns']]
+    assert len(set(labels)) == len(labels)
+    assert labels[2:] == ['上期 · 毛利 · 直营（g1）', '分组状态', '上期 · 毛利 · 直营',
+                          '本期 · 毛利 · 直营', '变化额 · 毛利 · 直营']
+    for output in (result, export_view(result, dict(metric=0, group='down'))):
+        row, = csv.DictReader(io.StringIO(export_csv(output).decode('utf-8-sig')))
+        assert list(row.values()) == ['华东', '杭州', '一店', '两期都有', '13', '6', '-7']
+
+
+def test_agent_duplicate_metric_and_key_labels_are_unambiguous_in_picker_and_csv():
+    from tools.workbench_comparison import agent_comparison, export_view
+    from tools.workbench_server import export_csv
+
+    columns = [dict(key=key, label=label, type=kind) for key, label, kind in [
+        ('area', '地区', 'string'), ('city', '地区', 'string'),
+        ('gross', '净额', 'integer'), ('net', '净额', 'integer'), ('other', '净额（gross）', 'integer')]]
+    before = dict(status='EXECUTED_UNVERIFIED', columns=columns,
+                  rows=[dict(area='华东', city='杭州', gross=13, net=20, other=1)])
+    after = dict(before, rows=[dict(before['rows'][0], gross=6, net=23)])
+    result = agent_comparison(agent_pair(before, after), 'B', 'A', 'new', ['area', 'city'])
+    labels = result['metrics']
+    assert len(set(labels)) == 3
+    assert 'gross' in labels[0] and 'net' in labels[1] and labels[2] == '净额（gross）'
+    assert [column['label'] for column in columns] == ['地区', '地区', '净额', '净额', '净额（gross）']
+    full, = csv.DictReader(io.StringIO(export_csv(result).decode('utf-8-sig')))
+    assert len(full) == len(result['columns'])
+    assert list(full.values())[:2] == ['华东', '杭州']
+    for metric, expected in enumerate(['-7', '3', '0']):
+        view = export_view(result, dict(metric=metric, group='all'))
+        row, = csv.DictReader(io.StringIO(export_csv(view).decode('utf-8-sig')))
+        header = '变化额 · ' + labels[metric]
+        assert row[header] == full[header] == expected
+
+
 def test_filter_groups_count_numeric_changes_separately_from_absent_rows_and_nulls():
     from tools.workbench_comparison import compare_tables
 
@@ -223,6 +273,52 @@ def test_reject_changed_or_unfinished_comparisons(change):
     records['B'].update(change)
     with pytest.raises(analysis.WorkbenchError):
         agent_comparison(records, 'B', 'A', 'new', [])
+
+
+def test_reuse_key_picker_and_csv_stay_distinct_after_neutralizing_formula_labels():
+    from tools.workbench_comparison import agent_comparison
+    from tools.workbench_server import export_csv
+    columns = [dict(key=k, label=label, type='string') for k, label in [
+        ('a', '地区'), ('b', '地区'), ('c', '地区（a）'), ('d', '=地区'), ('e', "'=地区")]]
+    columns.append(dict(key='n', label='金额', type='integer'))
+    data = dict(table([]), columns=columns, rows=[
+        dict(a='华东', b='杭州', c='商场', d=str(i), e='一楼', n=4) for i in range(2)])
+    pair = agent_pair(data, data)
+    choices = agent_comparison(pair, 'B', 'A', 'new', [])['key_labels']
+    assert len(set(choices)) == len(columns) and choices[2] == '地区（a）'
+    result = agent_comparison(pair, 'B', 'A', 'new', ['d', 'e'])
+    text = export_csv(result).decode('utf-8-sig')
+    reader = csv.DictReader(io.StringIO(text))
+    assert len(set(reader.fieldnames)) == len(result['columns'])
+    assert all(label.startswith("'=") for label in reader.fieldnames[:2])
+    assert list(next(reader).values())[:2] == ['0', '一楼']
+
+
+def test_single_row_reuse_does_not_silently_subtract_different_groups():
+    from tools.workbench_comparison import agent_comparison
+    from tools.workbench_server import InputError, export_csv
+
+    records = agent_pair(table([('华东', 13)]), table([('华南', 6)]))
+    result = agent_comparison(records, 'B', 'A', 'new', [])
+    assert result['needs_keys'] and result['different_labels']
+    assert 'rows' not in result
+    with pytest.raises(InputError, match='导出'):
+        export_csv(result)
+    aligned = agent_comparison(records, 'B', 'A', 'new', ['g0'])
+    assert [(r['key0'], r['presence'], r['delta0']) for r in aligned['rows']] == [
+        ('华南', '仅本期', None), ('华东', '仅上期', None)]
+
+
+def test_single_row_totals_require_explicit_choice_and_cannot_bypass_multi_row_keys():
+    from tools.workbench_comparison import agent_comparison
+
+    records = agent_pair(table([('三月', 13)]), table([('四月', 6)]))
+    for invalid in (1, 'true', False):
+        assert agent_comparison(records, 'B', 'A', 'new', [], as_total=invalid)['needs_keys']
+    totals = agent_comparison(records, 'B', 'A', 'new', [], as_total=True)
+    assert totals['rows'][0]['delta0'] == -7
+    records['A']['result']['rows'].append(dict(g0='五月', d1=7))
+    assert agent_comparison(records, 'B', 'A', 'new', [], as_total=True) == {'needs_keys': True}
 
 
 def test_single_row_comparison_and_safe_csv():
