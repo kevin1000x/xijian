@@ -40,7 +40,9 @@ def test_malformed_run_time_cannot_break_other_saved_lists(tmp_path):
         path.write_text(json.dumps(dict(id=key, name='same', created_at=stamp,
                                         status='EXECUTED_UNVERIFIED')))
     with gui(store) as call:
-        good, = call('/api/bootstrap')['runs']
+        rows = call('/api/bootstrap')['runs']
+        assert len(rows) == 1
+        good = rows[0]
         assert good['created_at'] == '2026-06-01 10:00:00'
         assert call('/api/runs?q=same')['items'] == [good]
 

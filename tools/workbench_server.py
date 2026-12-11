@@ -867,12 +867,14 @@ class Store:
         folder, keys = (('plans', ('id', 'name', 'spec')) if kind == 'plans'
                         else ('metadata', ('id', 'name', 'created_at', 'status')))
         paths = (self.root / folder).glob('*.json')
-        for path in sorted(paths, key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)[:limit]:
+        for path in sorted(paths, key=lambda p: (p.lstat().st_mtime_ns, p.name), reverse=True)[:limit]:
             try:
                 if path.is_symlink() or path.stat().st_size > MAX_INPUT:
                     continue
                 item = _json(path.read_bytes())
                 if _id(item['id']) != path.stem or not isinstance(item['name'], str):
+                    continue
+                if kind == 'runs' and not all(isinstance(item[k], str) for k in ('created_at', 'status')):
                     continue
                 yield {k: item[k] for k in keys}
             except (OSError, ValueError, KeyError, TypeError, RecursionError):
