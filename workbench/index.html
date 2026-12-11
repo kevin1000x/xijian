@@ -37,6 +37,10 @@
           <input type="search" id="history-query" placeholder="本机别名或任务编号" aria-label="搜索本机别名或任务编号" maxlength="80" autocomplete="off">
           <select id="history-status" aria-label="任务状态"><option value="">全部状态</option></select>
           <button type="submit" class="button secondary">查找</button>
+          <div class="history-options">
+            <label class="field-checkbox"><input id="history-reusable" type="checkbox">只看可检查复用</label>
+            <button id="history-clear" type="button" class="text-button">清除筛选</button>
+          </div>
         </form>
         <form id="history-alias-form" hidden>
           <label for="history-alias" id="history-alias-label"></label>
@@ -221,6 +225,10 @@
             <button type="button" id="compare-apply" class="button secondary">按所选列比较</button>
           </fieldset>
           <p id="compare-note" class="muted small" role="status"></p>
+          <div id="compare-toolbar" hidden>
+            <div id="compare-filters" role="group" aria-label="按当前指标筛选变化类型"></div>
+            <button id="compare-export-view" type="button" class="text-button" hidden>导出当前筛选 CSV</button>
+          </div>
           <div id="compare-table" class="table-scroll" tabindex="0" aria-label="两期对比表，可横向滚动" hidden></div>
         </div>
         <details class="result-details"><summary>运行信息</summary><dl id="run-details"></dl></details>

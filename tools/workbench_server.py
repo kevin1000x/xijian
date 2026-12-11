@@ -981,9 +981,12 @@ def make_server(store, port=0):
                 elif path == '/api/agent/tasks':
                     self.send(200, _bytes(_wire(store.agent.history())))
                 elif path == '/api/agent/history':
-                    args = parse_qs(urlsplit(self.path).query, max_num_fields=3)
+                    args = parse_qs(urlsplit(self.path).query, max_num_fields=4)
+                    reusable = args.get('reusable', ['0'])
+                    if reusable not in (['0'], ['1']):
+                        _fail('复用筛选参数无效。', 'invalid_history_filter')
                     history = store.agent.gui_history(args.get('q', [''])[0], args.get('status', [''])[0],
-                                                      int(args.get('page', ['1'])[0]))
+                                                      int(args.get('page', ['1'])[0]), reusable=reusable == ['1'])
                     self.send(200, _bytes(history))
                 elif path == '/api/external/agents':
                     self.send(200, _bytes(store.external_agents.view()))
@@ -1025,6 +1028,9 @@ def make_server(store, port=0):
                     return
                 if urlsplit(self.path).path == '/api/compare/export':
                     result = store.compare(payload)
+                    if 'view' in payload:
+                        from tools.workbench_comparison import export_view
+                        result = export_view(result, payload['view'])
                     self.send(200, export_csv(result), 'text/csv; charset=utf-8',
                               {'Content-Disposition': 'attachment; filename="comparison.csv"'})
                     return

@@ -356,6 +356,36 @@ class AgentWorkbench:
             pass  # Optional local metadata must never block access to the record.
         return ''
 
+    def _history_reusable(self, record, status):
+        """Display hint only. Opening and reusing still validate the full evidence."""
+        if (status not in {'EXECUTED_UNVERIFIED', 'INTERPRETED_UNVERIFIED'}
+                or not record.get('candidate_sha256')
+                or (record.get('result') or {}).get('status') != 'EXECUTED_UNVERIFIED'):
+            return False
+        key = record['id']
+        try:
+            run = self.root / 'runs' / _id(record['run_id'])
+            if not (run / 'manifest.json').is_file() or not (self._path(key) / 'candidate.py').is_file():
+                return False
+            if record.get('parent_id') and getattr(self, 'lifecycle', None):
+                self.lifecycle.guard(key)  # Includes cancellation of an ancestor.
+            # A public test may have been requested after the original execution.
+            # Read its terminal status without recovering the ledger during polls.
+            path = self.root / 'claims' / ('public-test-' + key + '.json')
+            if not path.exists():
+                return record.get('public_test') is None or record['public_test']['status'] == 'PASSED'
+            claim = storage._json(path)
+            if (claim['proposal_id'] != key or claim['owner_id'] != key or
+                    claim['candidate_sha256'] != record['candidate_sha256'] or
+                    claim['bundle_sha256'] != record['bundle_sha256']):
+                return False
+            run_id = _id(claim['run_id'])
+            terminal = storage._json(self.root / 'public-tests' / run_id / 'ledger' / 'terminal.json')
+            return (terminal['kind'] == 'terminal' and terminal['ledger_id'] == 'synthetic-' + run_id
+                    and terminal['status'] == 'SUCCESS')
+        except (OSError, ValueError, TypeError, KeyError, RecursionError, storage.WorkflowError):
+            return False
+
     def _history_item(self, path):
         record = storage._json(path)
         key = _id(path.parent.name)
@@ -373,14 +403,10 @@ class AgentWorkbench:
         updated = (record.get('events') or [{}])[-1].get('at')
         if type(updated) is not str or not re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d', updated):
             updated = time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(modified / 1e9))
-        # A hint for opening the compatibility check, never authority to run.
-        reusable = bool(current in {'EXECUTED_UNVERIFIED', 'INTERPRETED_UNVERIFIED'}
-                        and record.get('candidate_sha256')
-                        and (record.get('result') or {}).get('status') == 'EXECUTED_UNVERIFIED')
         return modified, dict(proposal_id=key, alias=self._alias(key), updated_at=updated,
-                              status=current, reusable=reusable)
+                              status=current, reusable=self._history_reusable(record, current))
 
-    def gui_history(self, query='', status='', page=1):
+    def gui_history(self, query='', status='', page=1, *, reusable=False):
         """Local display only. MCP keeps its own bounded, authorized projection."""
         require(page >= 1 and len(query) <= 80 and len(status) <= 64,
                 'invalid_history_filter', '请检查任务关键词、状态和页码。')
@@ -393,7 +419,7 @@ class AgentWorkbench:
                 unreadable += 1
                 continue
             statuses.add(item['status'])
-            if status and status != item['status']:
+            if (status and status != item['status']) or (reusable and not item['reusable']):
                 continue
             key = item['proposal_id']
             if keyword in key or keyword in item['alias'].casefold():

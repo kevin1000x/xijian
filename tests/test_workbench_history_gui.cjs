@@ -46,6 +46,10 @@ const turn=()=>new Promise(resolve=>setImmediate(resolve));
   $("history-status").value=item.status;
   await $("history-filter").handlers.submit({preventDefault(){}});
   await click($("history-next"));
+  $("history-reusable").checked=true;
+  await $("history-reusable").handlers.change({preventDefault(){}});
+  assert.equal(requests.at(-1).url.searchParams.get("page"),"1","changing reuse filter resets pagination");
+  await click($("history-next"));
   await turn();
   const row=$("agent-task-list").children[0];
   await click(row.children[1]);
@@ -55,9 +59,29 @@ const turn=()=>new Promise(resolve=>setImmediate(resolve));
   const latest=requests.filter(r=>r.url.pathname==="/api/agent/history").pop();
   assert.equal(latest.url.searchParams.get("q"),"old");
   assert.equal(latest.url.searchParams.get("status"),item.status);
+  assert.equal(latest.url.searchParams.get("reusable"),"1");
   assert.equal(latest.url.searchParams.get("page"),"2");
   assert.equal($("history-alias").value,"季报 <img>");
   assert.equal(requests.filter(r=>r.body).length,0);
+  const normal=respond;
+  let finishPoll;
+  respond=(url,body)=>url.pathname==="/api/agent/history"?
+    new Promise(resolve=>{finishPoll=resolve;}):normal(url,body);
+  const latePoll=context.pollAgent();
+  respond=normal;
+  await click($("history-clear"));
+  finishPoll({...history(2),tasks:[],total:0});
+  await latePoll;
+  assert.match(content($("history-count")),/1\/2/,"late polling cannot restore the old filter or page");
+  assert.equal($("history-reusable").checked,false);
+  assert.equal($("history-query").value,"");
+  assert.equal($("history-status").value,"");
+  assert.equal($("history-alias").value,"季报 <img>","clearing filters never discards an alias edit");
+  const clear=requests.at(-1).url.searchParams;
+  assert.equal(clear.get("q"),"");
+  assert.equal(clear.get("status"),"");
+  assert.equal(clear.get("reusable"),"0");
+  assert.equal(clear.get("page"),"1");
   await $("history-alias-form").handlers.submit({preventDefault(){}});
   await turn();
   assert.deepEqual(requests.find(r=>r.body).body,{proposal_id:item.proposal_id,alias:"季报 <img>"});
@@ -67,7 +91,7 @@ const turn=()=>new Promise(resolve=>setImmediate(resolve));
   assert.equal(state.agentTask.record.proposal_id,item.proposal_id);
   assert.equal(state.result.run_id,"old-run");
   assert.equal(requests.filter(r=>r.body).length,1,"opening a task never reruns it");
-  console.log("GUI history: search, paging, alias edits during polling and opening old results passed");
+  console.log("GUI history: combined filters, clear, paging, alias edits during polling and opening old results passed");
   assert.equal($("agent-reuse").hidden,true,"review compatibility before confirming execution");
   state.dataset={name:"本次表",dataset_id:"new-data"};
   const original=respond;
@@ -118,8 +142,10 @@ const turn=()=>new Promise(resolve=>setImmediate(resolve));
   console.log("GUI reuse: field diagnostics, stale input and explicit execution passed");
 
   context.Option=function(text,value){return {...node("option"),textContent:text,value};};
-  const diff={columns:[{key:"delta0",metric:0,type:"integer",label:"变化额 · 金额"}],
-    rows:[{delta0:20}],metrics:["金额"]};
+  const diff={columns:[{key:"delta0",metric:0,type:"integer",label:"变化额 · 金额"},
+    {key:"delta1",metric:1,type:"integer",label:"变化额 · 件数"}],
+    rows:[{delta0:20,delta1:-5},{delta0:0,delta1:-8}],metrics:["金额","件数"],
+    row_groups:[{changed:[0],up:[0],same:[1]},{changed:[0,1],down:[0,1]}]};
   const choices=[{name:"B",id:"b",created_at:"2"},{name:"A",id:"a",created_at:"1"}];
   respond=(url,body)=>body.previous_run_id==="a"?{...diff,choices,previous_run_id:"a"}:
     {choices,previous_run_id:"b",needs_previous:"类型不同。"};
@@ -133,6 +159,16 @@ const turn=()=>new Promise(resolve=>setImmediate(resolve));
   assert.equal($("compare-previous").value,"a");
   assert.match(content($("compare-table")),/\+20/);
   assert.equal($("compare-export").hidden,false);
+  const filters=$("compare-filters");
+  const earlier=requests.length;
+  click(filters.children.find(button=>button.dataset.group==="same"));
+  assert.doesNotMatch(content($("compare-table")),/\+20/);
+  assert.equal($("compare-export-view").hidden,false);
+  $("compare-metric").value="1";
+  $("compare-metric").handlers.change();
+  assert.match(content(filters),/减少 2/);
+  assert.match(content($("compare-table")),/-5.*-8/);
+  assert.equal(requests.length,earlier,"switching filters and metrics stays local");
 
   const reused={run_id:"new-run",columns:[{key:"city",label:"城市"},{key:"amount",label:"金额"}]};
   state.agentTask.record={version_kind:"reuse",result:reused,parent_id:"original",proposal_id:"child"};
@@ -151,6 +187,8 @@ const turn=()=>new Promise(resolve=>setImmediate(resolve));
   assert.equal($("compare-export").hidden,false);
   list.handlers.change();
   assert.equal($("compare-export").hidden,true);
+  assert.equal($("compare-export-view").hidden,true);
+  assert.equal($("compare-toolbar").hidden,true);
   assert.equal($("compare-table").hidden,true);
   console.log("GUI comparison: alternate history, explicit Agent keys and stale export controls passed");
 })().catch(error=>{console.error(error);process.exitCode=1;});

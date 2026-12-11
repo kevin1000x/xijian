@@ -3,6 +3,7 @@ from contextlib import contextmanager, nullcontext
 import os
 import json
 import threading
+import uuid
 
 import pytest
 
@@ -152,6 +153,99 @@ def test_history_marks_saved_success_as_reusable_until_cancelled(tmp_path, local
         call('cancel-task', {'proposal_id': key})
         cancelled, = call('history?status=CANCELLED')['tasks']
         assert not cancelled['reusable']
+
+
+def test_reusable_filter_finds_older_success_before_paging_and_composes_with_search(tmp_path, local_worker):
+    store = Store(tmp_path, agent_internal=InternalDouble(), agent_external=ExternalDouble())
+    data = store.import_table({'text': 'PRIVATE_AMOUNT_X\n7\n9'})
+    old = execute(store, draft(store, data['dataset_id']))
+    os.utime(tmp_path / 'agent' / 'tasks' / old / 'record.json', (1000000000, 1000000000))
+    for _ in range(33):
+        pending = draft(store, data['dataset_id'])
+    recent = execute(store, draft(store, data['dataset_id']))
+    with gui(store) as call:
+        for key in [old, pending['id']]:
+            call('alias', {'proposal_id': key, 'alias': 'Archive'})
+
+    with gui(Store(tmp_path)) as call:
+        page = call('history?reusable=1')
+        assert page['total'] == 2 and [r['proposal_id'] for r in page['tasks']] == [recent, old]
+        found = call('history?q=archive&status=EXECUTED_UNVERIFIED&reusable=1&page=1')
+        assert found['total'] == 1 and found['tasks'][0]['proposal_id'] == old
+        assert call('history?q=archive&status=AWAITING_PUBLICATION_APPROVAL&reusable=1')['total'] == 0
+        assert call('history?q=archive')['total'] == 2
+        assert call('history?reusable=0')['total'] == 35
+        call('history?reusable=unexpected', expected=400)
+
+
+def test_history_checks_public_receipts_without_recovering_runs(tmp_path, local_worker, monkeypatch):
+    from tools.workbench_agent import storage
+
+    store = Store(tmp_path, agent_internal=InternalDouble(), agent_external=ExternalDouble())
+    data = store.import_table({'text': 'PRIVATE_AMOUNT_X\n7\n9'})
+    keys = {}
+    # Public testing can happen after a successful private execution. Simulate
+    # the saved claim and terminal receipt, including an unfinished attempt.
+    for outcome in ['SUCCESS', 'FAILED', 'UNKNOWN', 'FOREIGN']:
+        key = execute(store, draft(store, data['dataset_id']))
+        keys[outcome] = key
+        task = store.agent.get(key)
+        run_id = str(uuid.uuid4())
+        claim = dict(proposal_id=key, owner_id=key, run_id=run_id,
+                     candidate_sha256=task['candidate_sha256'], bundle_sha256=task['bundle_sha256'])
+        root = tmp_path / 'agent'
+        (root / 'claims' / ('public-test-' + key + '.json')).write_bytes(storage._bytes(claim))
+        if outcome != 'UNKNOWN':
+            ledger = root / 'public-tests' / run_id / 'ledger'
+            ledger.mkdir(parents=True)
+            owner = str(uuid.uuid4()) if outcome == 'FOREIGN' else run_id
+            terminal = dict(kind='terminal', ledger_id='synthetic-' + owner, version=1,
+                            prev='0' * 64, status='FAILED' if outcome == 'FAILED' else 'SUCCESS')
+            (ledger / 'terminal.json').write_bytes(storage._bytes(terminal))
+
+    def unexpected_recovery(*args, **kwargs):
+        pytest.fail('listing tasks must not recover execution or public-test ledgers')
+
+    monkeypatch.setattr('tools.workbench_analysis.recover_candidate', unexpected_recovery)
+    monkeypatch.setattr('tools.workbench_analysis._recover_agent_locked', unexpected_recovery)
+    with gui(Store(tmp_path)) as call:
+        rows = call('history')['tasks']
+        assert len(rows) == 4
+        assert [item['proposal_id'] for item in rows if item['reusable']] == [keys['SUCCESS']]
+        assert call('history?reusable=1')['total'] == 1
+
+
+def test_active_unknown_and_cancelled_tasks_never_match_reuse_filter(tmp_path, local_worker):
+    store = Store(tmp_path, agent_internal=InternalDouble(), agent_external=ExternalDouble())
+    data = store.import_table({'text': 'PRIVATE_AMOUNT_X\n8'})
+    key = execute(store, draft(store, data['dataset_id']))
+    with gui(store) as call:
+        store.lifecycle.begin(key, 'public_test')
+        assert call('history')['tasks'][0]['status'] == 'RUNNING'
+        assert call('history?reusable=1')['total'] == 0
+    with gui(Store(tmp_path)) as call:
+        assert call('history')['tasks'][0]['status'] == 'UNKNOWN_BLOCKED'
+        assert call('history?reusable=1')['total'] == 0
+        call('cancel-task', {'proposal_id': key})
+        assert call('history?reusable=1')['total'] == 0
+
+
+def test_reuse_hint_excludes_missing_evidence_and_cancelled_lineage(tmp_path, local_worker):
+    store = Store(tmp_path, agent_internal=InternalDouble(), agent_external=ExternalDouble())
+    data = store.import_table({'text': 'PRIVATE_AMOUNT_X\n8'})
+    key = execute(store, draft(store, data['dataset_id']))
+    with gui(store) as call:
+        child = call('reuse', {'proposal_id': key, 'dataset_id': data['dataset_id']})
+        assert call('history?reusable=1')['total'] == 2
+        folder = tmp_path / 'agent' / 'runs' / child['run_id']
+        moved = folder.rename(tmp_path / child['run_id'])
+        try:
+            assert call('history?reusable=1')['total'] == 1
+        finally:
+            moved.rename(folder)
+        call('cancel-task', {'proposal_id': key})
+        assert call('history?reusable=1')['total'] == 0
+        assert call('history')['total'] == 2
 
 
 def test_check_only_reads_then_explicit_reuse_runs_exact_program(tmp_path, local_worker, monkeypatch):

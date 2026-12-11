@@ -11,8 +11,9 @@
 .agent-history summary{cursor:pointer}
 #history-filter{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;margin:12px 0}
 #history-query{grid-column:1/-1}
-#history-filter select,#history-filter input,#history-alias{font-size:12px;min-width:0;width:100%}
-#history-filter button{font-size:12px;padding:6px 12px}
+.history-options{display:flex;grid-column:1/-1;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+#history-filter select,#history-query,#history-alias{font-size:12px;min-width:0;width:100%}
+#history-filter .button{font-size:12px;padding:6px 12px}
 #history-alias-form{padding:10px;background:var(--surface);border:1px solid var(--line);border-radius:6px}
 #history-alias{margin-top:6px}
 #history-alias-form button+button{margin-left:16px}
@@ -51,3 +52,9 @@
 #compare-key-list label { display:flex; align-items:center; gap:6px; overflow-wrap:anywhere; }
 #compare-note { margin:12px 0; }
 #compare-table td:last-child { font-weight:600; }
+
+#compare-toolbar, #compare-filters { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+#compare-toolbar { justify-content:space-between; margin:8px 0 12px; }
+#compare-filters button { background:var(--surface); color:var(--forest); border:1px solid var(--line); border-radius:5px; min-height:36px; padding:4px 11px; font-size:13px; font-variant-numeric:tabular-nums; }
+#compare-filters button:hover { background:var(--sage); }
+#compare-filters button[aria-pressed="true"] { color:var(--surface); background:var(--forest); border-color:var(--forest); }

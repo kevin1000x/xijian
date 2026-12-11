@@ -1,4 +1,6 @@
 """Comparisons of already completed runs, independent of any model provider."""
+import csv
+import io
 import json
 import os
 from pathlib import Path
@@ -31,6 +33,64 @@ def test_local_comparison_aligns_groups_and_preserves_missing_values():
     assert by_region['New']['presence'] == '仅本期'
     assert by_region['New']['before0'] is None
     assert result['correctness'] == 'NOT_EVALUATED'
+
+
+def test_filter_groups_count_numeric_changes_separately_from_absent_rows_and_nulls():
+    from tools.workbench_comparison import compare_tables
+
+    before = table([('N', 8), ('S', 2**60), ('E', 0), ('W', None), ('Old', 3)])
+    after = table([('N', 2), ('W', 4), ('S', 2**60 + 1), ('New', 5), ('E', 0)])
+    before['columns'].append({'key': 'm1', 'label': '件数', 'type': 'integer'})
+    after['columns'] = before['columns']
+    for row in before['rows'] + after['rows']:
+        row['m1'] = 0
+    result = compare_tables(before, after, ['g0'])
+    net, count = result['row_groups']
+    assert net == {'changed': [0, 2], 'up': [2], 'down': [0], 'same': [4],
+                   'missing': [1], 'new': [3], 'old': [5]}
+    assert count['same'] == [0, 1, 2, 4]
+    assert not count['changed']
+
+
+def test_filtered_csv_uses_only_selected_metric_and_server_verified_rows(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from test_workbench_history import gui
+    from test_workbench_analysis import spec
+    from tools.workbench_server import Store
+
+    # The token budget initializes a Windows file lock even for read-only API calls.
+    if os.name != 'nt':
+        monkeypatch.setattr('tools.local_synthetic_workflow._Writer', nullcontext)
+    store = Store(tmp_path)
+    saved = {}
+    for day, amounts in enumerate(([('=A', 2**60), ('S', 0)], [('=A', 2**60 + 1), ('S', 0)]), 1):
+        key = str(uuid.uuid4())
+        meta = dict(id=key, name=str(day), spec=spec(), status='EXECUTED_UNVERIFIED',
+                    created_at='2026-12-0%d' % day)
+        (tmp_path / 'metadata' / (key + '.json')).write_text(json.dumps(meta))
+        result = table(amounts)
+        result['columns'].append({'key': 'm1', 'label': '其他', 'type': 'integer'})
+        for row in result['rows']:
+            row['m1'] = 99
+        saved[key] = (dict(result, run_id=key), spec())
+    monkeypatch.setattr(analysis, 'recover_with_spec', lambda path: saved[path.name])
+    path = '/api/compare/export'
+    with gui(store) as call:
+        request = dict(run_id=key, previous_run_id=next(iter(saved)))
+        assert '其他' in call(path, request)
+        view = dict(metric=0, group='changed')
+        filtered = call(path, dict(request, view=view))
+        header, row = list(csv.reader(io.StringIO(filtered)))
+        assert header == ['地区', '分组状态', '上期 · 净额', '本期 · 净额', '变化额 · 净额']
+        assert row == ["'=A", '两期都有', str(2**60), str(2**60 + 1), '1']
+        for bad in [None, [], {}, dict(view, metric=True), dict(view, metric=-1), dict(view, metric=2),
+                    dict(view, group='unknown'), dict(view, group=[]), dict(view, rows=[1])]:
+            assert call(path, dict(request, view=bad), expected=400)['error']['code'] == 'invalid_view'
+        # Do not keep an exportable copy of a result after its evidence is lost.
+        def missing(path):
+            raise analysis.WorkbenchError('missing_evidence')
+        monkeypatch.setattr(analysis, 'recover_with_spec', missing)
+        assert call(path, dict(request, view=view), expected=400)['error']['code'] == 'missing_evidence'
 
 
 def test_local_compare_selects_last_matching_plan_and_checks_persisted_plan(tmp_path, monkeypatch):

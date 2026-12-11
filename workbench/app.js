@@ -274,12 +274,43 @@ function clearDifferences(note) {
   $("compare-table").replaceChildren();
   $("compare-metric-label").hidden = true;
   $("compare-export").hidden = true;
+  $("compare-toolbar").hidden = true;
+  $("compare-export-view").hidden = true;
+  $("compare-filters").replaceChildren();
   $("compare-note").textContent = note;
 }
 
-function showDifferences() {
-  const {columns, rows} = comparison.data;
+function selectComparisonMetric() {
   const metric = Number($("compare-metric").value);
+  const {rows, row_groups} = comparison.data;
+  const filters = $("compare-filters");
+  filters.replaceChildren();
+  $("compare-toolbar").hidden = !rows.length;
+  const labels = {all:"全部", changed:"数值变化", up:"增加", down:"减少", same:"不变",
+    new:"仅本期", old:"仅上期", missing:"缺值"};
+  const groups = row_groups?.[metric];
+  for (const [group, label] of Object.entries(labels)) {
+    const count = group === "all" ? rows.length : groups?.[group]?.length;
+    if (!count) continue;
+    const button = el("button", label + " " + count);
+    button.type = "button";
+    button.dataset.group = group;
+    button.addEventListener("click", () => showDifferences(metric, group));
+    filters.append(button);
+  }
+  showDifferences(metric, "all");
+}
+
+function showDifferences(metric, group) {
+  const {columns, rows: allRows, row_groups} = comparison.data;
+  const rows = group === "all" ? allRows : row_groups[metric][group].map(i => allRows[i]);
+  comparison.view = {metric, group};
+  for (const button of $("compare-filters").children) {
+    button.setAttribute("aria-pressed", String(button.dataset.group === group));
+  }
+  const download = $("compare-export-view");
+  download.hidden = !rows.length || (group === "all" && comparison.data.metrics.length === 1);
+  download.textContent = group === "all" ? "导出当前指标 CSV" : "导出当前筛选 CSV";
   const showPresence = rows.some(row => row.presence !== "两期都有");
   const visible = columns.filter(column => {
     if (column.key === "presence") return showPresence;
@@ -341,7 +372,7 @@ async function loadComparison() {
     const source = data.choices ? "" : "与原任务 " + view.request.previous_proposal_id.slice(0, 8) + " 比较。";
     const limit = data.limit ? "仅比较各期前 " + data.limit + " 行。" : "";
     $("compare-note").textContent = source + limit + "变化额为本期减上期。缺失或为空时显示 —。";
-    showDifferences();
+    selectComparisonMetric();
   } catch (error) {
     if (comparison === view) clearDifferences(error.message);
   } finally {
@@ -353,7 +384,7 @@ $("compare-previous").addEventListener("change", event => {
   comparison.request = {...comparison.request, previous_run_id: event.target.value};
   loadComparison();
 });
-$("compare-metric").addEventListener("change", showDifferences);
+$("compare-metric").addEventListener("change", selectComparisonMetric);
 $("compare-key-list").addEventListener("change", () => {
   comparison = {...comparison, loading: false, request: {...comparison.request, key_columns: []}};
   clearDifferences("选择完成后，按所选列重新比较。");
@@ -363,18 +394,23 @@ $("compare-apply").addEventListener("click", () => {
   comparison.request = {...comparison.request, key_columns: Array.from(selected, box => box.value)};
   loadComparison();
 });
-$("compare-export").addEventListener("click", () => task(async () => {
+async function exportComparison(currentView) {
+  const snapshot = comparison;
+  if (!snapshot.data) return;
+  const payload = currentView ? {...snapshot.request, view: snapshot.view} : snapshot.request;
   const response = await fetch("/api/compare/export", {
     method: "POST", headers: {"Content-Type": "application/json", "X-Workbench-Token": state.token},
-    body: JSON.stringify(comparison.request)
+    body: JSON.stringify(payload)
   });
   if (!response.ok) throw new Error((await response.json()).error.message);
   const link = el("a");
   link.href = URL.createObjectURL(await response.blob());
-  link.download = "comparison.csv";
+  link.download = currentView ? "comparison-view.csv" : "comparison.csv";
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-}));
+}
+$("compare-export").addEventListener("click", () => task(() => exportComparison(false)));
+$("compare-export-view").addEventListener("click", () => task(() => exportComparison(true)));
 function renderChart(){
   const container=$("chart");container.replaceChildren();if(!state.result)return;
   const key=$("chart-metric").value,groups=state.result.columns.filter(column=>(state.result.source==="local_deterministic"||!state.result.source)?column.key.startsWith("g"):column.type==="string");
@@ -713,12 +749,13 @@ const statusLabels={
   EXECUTION_UNKNOWN_BLOCKED:"内部执行待核对",INTERPRETATION_UNKNOWN_BLOCKED:"解释请求未知 · 保留结果",
   EXECUTION_FAILED:"执行失败",CANCELLED:"已取消",RUNNING:"处理中",UNKNOWN_BLOCKED:"状态未知"
 };
-const historyView={page:1,q:"",status:"",request:0};
+const historyView={page:1,q:"",status:"",reusable:false,request:0};
 refreshAgent();
 async function refreshAgentTasks(signal){
-  const {q,status,page}=historyView,request=++historyView.request;
+  const {q,status,page,reusable}=historyView,request=++historyView.request;
   try{
-    const data=await api("/api/agent/history?"+new URLSearchParams({q,status,page}),undefined,signal);
+    const params=new URLSearchParams({q,status,page,reusable:reusable?"1":"0"});
+    const data=await api("/api/agent/history?"+params,undefined,signal);
     if(request!==historyView.request)return;
     historyView.page=data.page;
     renderAgentTasks(data);
@@ -727,12 +764,20 @@ async function refreshAgentTasks(signal){
   }
 }
 function searchHistory(event){
-  event.preventDefault();
-  Object.assign(historyView,{q:$("history-query").value.trim(),status:$("history-status").value,page:1});
+  event?.preventDefault();
+  Object.assign(historyView,{q:$("history-query").value.trim(),status:$("history-status").value,
+    reusable:$("history-reusable").checked,page:1});
   return refreshAgentTasks();
 }
 $("history-filter").addEventListener("submit",searchHistory);
 $("history-status").addEventListener("change",searchHistory);
+$("history-reusable").addEventListener("change",searchHistory);
+$("history-clear").addEventListener("click",()=>{
+  $("history-query").value="";
+  $("history-status").value="";
+  $("history-reusable").checked=false;
+  return searchHistory();
+});
 $("agent-history").addEventListener("toggle",()=>{if($("agent-history").open)refreshAgentTasks();});
 $("history-prev").addEventListener("click",()=>{historyView.page--;return refreshAgentTasks();});
 $("history-next").addEventListener("click",()=>{historyView.page++;return refreshAgentTasks();});
@@ -751,7 +796,8 @@ function renderAgentTasks(data){
   $("history-warning").hidden=!data.unreadable;
   $("history-warning").textContent=data.unreadable?data.unreadable+" 项记录无法读取，已保留原文件。":"";
   $("history-prev").hidden=page===1;$("history-next").hidden=page===pages;
-  const signature=JSON.stringify(data);
+  const filtered=!!(historyView.q||historyView.status||historyView.reusable);
+  const signature=JSON.stringify([data,filtered]);
   if(signature===state.taskListSignature)return;
   state.taskListSignature=signature;
   const filter=$("history-status"),selected=filter.value;
@@ -762,7 +808,7 @@ function renderAgentTasks(data){
   }
   filter.value=selected;
   const container=$("agent-task-list");container.replaceChildren();
-  if(!tasks.length)container.append(el("p",historyView.q||historyView.status?"没有匹配的任务。":"尚无协作任务。","muted small"));
+  if(!tasks.length)container.append(el("p",filtered?"没有匹配的任务。":"尚无协作任务。","muted small"));
   for(const item of tasks){
     const id=item.proposal_id,when=item.updated_at.replace("T"," ").slice(0,16),short=id.slice(0,8);
     const row=el("div",undefined,"history-row"),open=el("button"),edit=el("button","别名","text-button");

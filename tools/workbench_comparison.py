@@ -139,6 +139,24 @@ def _delta(before, after):
     return change
 
 
+def export_view(result, view):
+    """Project only a server-computed subset of a newly recovered comparison."""
+    groups = result.get('row_groups', [])
+    if (not isinstance(view, dict) or set(view) != {'metric', 'group'}
+            or type(view['metric']) is not int or not 0 <= view['metric'] < len(groups)
+            or not isinstance(view['group'], str)):
+        raise WorkbenchError('invalid_view', '请重新选择指标和变化类型。')
+    metric, group = view['metric'], view['group']
+    rows = result['rows']
+    if group != 'all':
+        indices = groups[metric].get(group)
+        if indices is None:
+            raise WorkbenchError('invalid_view', '请重新选择指标和变化类型。')
+        rows = [rows[index] for index in indices]
+    columns = [column for column in result['columns'] if column.get('metric', metric) == metric]
+    return {'status': result['status'], 'columns': columns, 'rows': rows}
+
+
 def compare_tables(previous, current, keys):
     """Join by the chosen result columns, keeping exact integers and absent rows."""
     if any(result['status'] != 'EXECUTED_UNVERIFIED' for result in (previous, current)):
@@ -161,20 +179,33 @@ def compare_tables(previous, current, keys):
         for prefix, label in [('before', '上期'), ('after', '本期'), ('delta', '变化额')]:
             columns.append({'key': prefix + str(i), 'type': metric['type'],
                             'label': label + ' · ' + metric['label'], 'metric': i})
+    # Index the original order, so the browser and a freshly verified export
+    # use identical subsets without client-side arithmetic on large integers.
+    row_groups = [{k: [] for k in ('changed', 'up', 'down', 'same', 'missing', 'new', 'old')}
+                  for _ in metrics]
     rows = []
     for group in dict.fromkeys([*new, *old]):
         row = {'key%d' % i: value for i, value in enumerate(group)}
-        row['presence'] = '两期都有'
-        if group not in old:
-            row['presence'] = '仅本期'
-        elif group not in new:
-            row['presence'] = '仅上期'
+        presence = 'new' if group not in old else 'old' if group not in new else 'both'
+        row['presence'] = {'new': '仅本期', 'old': '仅上期', 'both': '两期都有'}[presence]
         for i, metric in enumerate(metrics):
             before = old.get(group, {}).get(metric['key'])
             after = new.get(group, {}).get(metric['key'])
             row['before%d' % i] = before
             row['after%d' % i] = after
-            row['delta%d' % i] = _delta(before, after)
+            delta = _delta(before, after)
+            row['delta%d' % i] = delta
+            bucket = presence
+            if presence == 'both':
+                if delta is None:
+                    bucket = 'missing'
+                elif delta == 0:
+                    bucket = 'same'
+                else:
+                    bucket = 'up' if delta > 0 else 'down'
+                    row_groups[i]['changed'].append(len(rows))
+            row_groups[i][bucket].append(len(rows))
         rows.append(row)
     return {'status': 'EXECUTED_UNVERIFIED', 'correctness': 'NOT_EVALUATED',
-            'columns': columns, 'rows': rows, 'metrics': [c['label'] for c in metrics]}
+            'columns': columns, 'rows': rows, 'metrics': [c['label'] for c in metrics],
+            'row_groups': row_groups}
