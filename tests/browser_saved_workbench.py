@@ -10,6 +10,7 @@ non-Windows writer lock use test doubles. No worker or model is used.
 from contextlib import contextmanager
 import csv
 from datetime import date, timedelta
+from decimal import Decimal
 import json
 import os
 import uuid
@@ -82,6 +83,7 @@ def saved_periods(store, monkeypatch, names, periods=('上期', '本期')):
         path.write_text(json.dumps(meta))
         os.utime(path, (1000000000 + period, 1000000000 + period))
     monkeypatch.setattr(analysis, 'recover_with_spec', lambda path: saved[path.name])
+    return list(saved.values())
 
 
 def download_csv(page, selector):
@@ -89,6 +91,24 @@ def download_csv(page, selector):
         page.locator(selector).click()
     with download.value.path().open(encoding='utf-8-sig', newline='') as stream:
         return list(csv.reader(stream))
+
+
+def test_large_stored_numbers_match_the_shown_change_and_csv(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    base = 2**60
+    for i, (result, _) in enumerate(saved_periods(store, monkeypatch, ['东区'])):
+        result['columns'][-1]['type'] = 'number'
+        result['rows'][0].update(m1=base + i * 256, m2=0, d1=float(base + i * 256))
+    with workbench(store) as page:
+        page.locator('.recent-runs summary').click()
+        page.locator('#run-list button').filter(has_text='本期').click()
+        page.locator('#compare-tab').click()
+        expect(page.locator('#compare-table tbody td')).to_have_text(
+            ['东区', str(base), str(base + 256), '+256'])
+        for selector in ('#compare-export-view', '#compare-export'):
+            before, after, change = download_csv(page, selector)[1][-3:]
+            assert (before, after) == (str(base), str(base + 256))
+            assert Decimal(after) - Decimal(before) == Decimal(change) == 256
 
 
 def test_find_earlier_baseline_beyond_recent_runs(tmp_path, monkeypatch):

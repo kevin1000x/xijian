@@ -194,7 +194,20 @@ def _metric_values(before, after):
             raise WorkbenchError('difference_overflow', '变化额超出可表示的数值范围。') from None
     if isinstance(change, float) and not math.isfinite(change):
         raise WorkbenchError('difference_overflow', '变化额超出可表示的数值范围。')
+    # Two integral floats can have an exact difference that a float cannot
+    # represent (e.g. 2**60 minus 1). Keep that difference for sorting too.
+    if (isinstance(before, float) and isinstance(after, float) and abs(change) >= 2**53
+            and before.is_integer() and after.is_integer()):
+        change = int(after) - int(before)
     return before, after, change
+
+
+def _display_metric(value):
+    # Use the exact digits of the stored float for CSV and the browser's
+    # existing large-integer transport. This cannot undo earlier rounding.
+    if isinstance(value, float) and abs(value) >= 2**53 and value.is_integer():
+        return int(value)
+    return value
 
 
 def _delta_orders(rows, metric):
@@ -280,9 +293,9 @@ def compare_tables(previous, current, keys):
         for i, metric in enumerate(metrics):
             before, after, delta = _metric_values(old.get(group, {}).get(metric['key']),
                                                   new.get(group, {}).get(metric['key']))
-            row['before%d' % i] = before
-            row['after%d' % i] = after
-            row['delta%d' % i] = delta
+            row['before%d' % i] = _display_metric(before)
+            row['after%d' % i] = _display_metric(after)
+            row['delta%d' % i] = _display_metric(delta)
             bucket = presence
             if presence == 'both':
                 if delta is None:

@@ -119,6 +119,57 @@ def test_agent_number_column_preserves_unit_changes_next_to_large_floats():
     assert f'N,两期都有,{value + 1},{value},-1' in export_csv(down).decode('utf-8-sig')
 
 
+def test_large_integral_float_metrics_use_stored_digits_in_browser_and_csv():
+    from tools.workbench_comparison import compare_tables
+    from tools.workbench_server import _wire, export_csv
+
+    big = 2**60
+    before = table([(1.0, float(big)), (float(big), 1.0), (2.5, None)])
+    after = table([(1.0, float(big + 256)), (float(big), 1.25), (2.5, -float(big))])
+    for column in before['columns'] + after['columns']:
+        column['type'] = 'number'
+    result = compare_tables(before, after, ['g0'])
+    changed, normal, missing = _wire(result)['rows']
+    assert (changed['before0'], changed['after0']) == (str(big), str(big + 256))
+    assert int(changed['after0']) - int(changed['before0']) == changed['delta0'] == 256
+    assert (normal['before0'], normal['after0'], normal['delta0']) == (1.0, 1.25, 0.25)
+    assert (missing['before0'], missing['after0'], missing['delta0']) == (None, str(-big), None)
+    assert result['key_search_text'] == [['1.0'], [str(float(big))], ['2.5']]
+    _, changed, normal, missing = csv.reader(io.StringIO(export_csv(result).decode('utf-8-sig')))
+    assert changed[2:4] == [str(big), str(big + 256)]
+    assert normal == [str(float(big)), '两期都有', '1.0', '1.25', '0.25']
+    assert missing[2:] == ['', str(-big), '']
+    assert type(before['rows'][0]['d1']) is type(after['rows'][0]['d1']) is float
+
+
+def test_integral_float_differences_keep_unit_changes_and_sort_in_export():
+    from tools.workbench_comparison import agent_comparison, export_view
+    from tools.workbench_server import _wire, export_csv
+
+    big = 2**60
+    before = table([('A', 2.0), ('B', 1.0), ('C', -float(big))])
+    after = table([('A', float(big)), ('B', float(big)), ('C', -float(2**53))])
+    before['columns'][1]['type'] = after['columns'][1]['type'] = 'number'
+    result = agent_comparison(agent_pair(before, after), 'B', 'A', 'new', ['g0'])
+    assert [r['delta0'] for r in _wire(result)['rows']] == [str(big - 2), str(big - 1), str(big - 2**53)]
+    assert result['row_orders'][0]['desc'] == [1, 0, 2]
+    view = export_view(result, dict(metric=0, group='up', sort='desc'))
+    _, first, second, last = csv.reader(io.StringIO(export_csv(view).decode('utf-8-sig')))
+    assert first == ['B', '两期都有', '1.0', str(big), str(big - 1)]
+    assert second[-1] == str(big - 2)
+    assert last[2:] == [str(-big), str(-2**53), str(big - 2**53)]
+
+
+def test_integral_float_difference_still_rejects_nonfinite_results():
+    from tools.workbench_comparison import compare_tables
+
+    before, after = table([('A', -1e308)]), table([('A', 1e308)])
+    before['columns'][1]['type'] = after['columns'][1]['type'] = 'number'
+    with pytest.raises(analysis.WorkbenchError) as error:
+        compare_tables(before, after, ['g0'])
+    assert error.value.code == 'difference_overflow'
+
+
 def test_filtered_csv_uses_only_selected_metric_and_server_verified_rows(tmp_path, monkeypatch):
     from contextlib import nullcontext
     from test_workbench_history import gui
