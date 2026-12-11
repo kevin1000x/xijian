@@ -10,6 +10,7 @@ import uuid
 import threading
 from functools import wraps
 
+from runtime import binding_policy
 from runtime.mvp_binding import BindingRejected, issue_binding, public_schema, bind_records
 from tools import workbench_analysis as analysis
 from tools import local_synthetic_workflow as storage
@@ -53,6 +54,10 @@ def _id(value):
     require(type(value) is str and re.fullmatch('[0-9a-f-]{36}', value) and
             str(uuid.UUID(value)) == value, 'invalid_id', '任务编号无效。')
     return value
+
+
+def _valid_alias(value):
+    return type(value) is str and len(value) <= 80 and not re.search(r'[\x00-\x1f\x7f-\x9f\ud800-\udfff]', value)
 
 
 def serialized(fn):
@@ -245,7 +250,9 @@ class AgentWorkbench:
             raise AgentError('operation_already_claimed','此操作已登记；为避免重复，不会再次提交。') from None
 
     def _save(self, record):
-        target = self._path(record['id']) / 'record.json'
+        self._write_json(self._path(record['id']) / 'record.json', record)
+
+    def _write_json(self, target, record):
         temporary = target.with_name('.tmp-' + uuid.uuid4().hex)
         try:
             with temporary.open('xb') as stream:
@@ -320,6 +327,78 @@ class AgentWorkbench:
             item.update({k:record[k] for k in ('parent_id','revision_root','version_kind','repair_root_id','repair_index') if k in record})
             result.append(item)
         return result
+
+    @serialized
+    def set_alias(self, key, alias):
+        self._load(_id(key), public_only=True)
+        require(_valid_alias(alias),
+                'invalid_alias', '本机别名最多 80 个字，请勿使用控制字符。')
+        path = self.root / 'aliases' / (key + '.json')
+        storage._safe(path)
+        path.parent.mkdir(exist_ok=True)
+        value = dict(proposal_id=key, alias=alias.strip())
+        self._write_json(path, value)
+        return value
+
+    def _alias(self, key):
+        path = self.root / 'aliases' / (key + '.json')
+        try:
+            if not path.exists():
+                return ''
+            value = storage._json(path)
+            if type(value) is dict and value.get('proposal_id') == key and _valid_alias(value.get('alias')):
+                return value['alias']
+        except (OSError, ValueError, storage.WorkflowError):
+            pass  # Optional local metadata must never block access to the record.
+        return ''
+
+    def _history_item(self, path):
+        record = storage._json(path)
+        key = _id(path.parent.name)
+        require(record['id'] == record['proposal_id'] == key,
+                'task_identity_changed', '任务身份已改变。')
+        current = record['status']
+        require(re.fullmatch('[A-Z_]{1,64}', current), 'invalid_status', '任务状态无效。')
+        if getattr(self, 'lifecycle', None):
+            life = self.lifecycle.view(key)
+            if life['cancelled']:
+                current = 'CANCELLED'
+            elif life['state'] in {'RUNNING', 'UNKNOWN_BLOCKED'}:
+                current = life['state']
+        modified = path.stat().st_mtime_ns
+        updated = (record.get('events') or [{}])[-1].get('at')
+        if type(updated) is not str or not re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d', updated):
+            updated = time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(modified / 1e9))
+        # A hint for opening the compatibility check, never authority to run.
+        reusable = bool(current in {'EXECUTED_UNVERIFIED', 'INTERPRETED_UNVERIFIED'}
+                        and record.get('candidate_sha256')
+                        and (record.get('result') or {}).get('status') == 'EXECUTED_UNVERIFIED')
+        return modified, dict(proposal_id=key, alias=self._alias(key), updated_at=updated,
+                              status=current, reusable=reusable)
+
+    def gui_history(self, query='', status='', page=1):
+        """Local display only. MCP keeps its own bounded, authorized projection."""
+        require(page >= 1 and len(query) <= 80 and len(status) <= 64,
+                'invalid_history_filter', '请检查任务关键词、状态和页码。')
+        matches, statuses, unreadable = [], set(), 0
+        keyword = query.strip().casefold()
+        for path in (self.root / 'tasks').glob('*/record.json'):
+            try:
+                modified, item = self._history_item(path)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, storage.WorkflowError):
+                unreadable += 1
+                continue
+            statuses.add(item['status'])
+            if status and status != item['status']:
+                continue
+            key = item['proposal_id']
+            if keyword in key or keyword in item['alias'].casefold():
+                matches.append((modified, key, item))
+        matches.sort(reverse=True)
+        size = 20
+        page = min(page, max(1, (len(matches) + size - 1) // size))
+        return dict(tasks=[row for _, _, row in matches[(page - 1) * size:page * size]],
+                    total=len(matches), page=page, page_size=size, statuses=sorted(statuses), unreadable=unreadable)
 
     def _prepare(self, frame, task, identity, parent=None, input_scope=None):
         analysis._frame(frame)
@@ -808,9 +887,8 @@ class AgentWorkbench:
         self._event(record, result['status'], 'execution_observed')
         return result
 
-    @serialized
-    def reuse(self, key, frame):
-        """New run of the exact previous candidate against a compatible local snapshot."""
+    def _prepare_reuse(self, key, frame):
+        """Read and validate the original evidence and new input without starting a run."""
         original = self._load(key)
         require(original['status'] in {'EXECUTED_UNVERIFIED', 'INTERPRETED_UNVERIFIED', 'EXECUTION_FAILED'},
                 'reuse_unavailable', '仅可复用已有明确执行终态的程序；未知状态不会自动重试。')
@@ -824,23 +902,73 @@ class AgentWorkbench:
                    'columns': list(frame), 'binding': prior_private['binding']}
         # Only classify rejection of this new input. Historical validation above
         # and malformed/stale binding failures retain their integrity error path.
+        rejection = None
         try:
             self._request_identity(private, 'task_binding_sha256' in original)
         except BindingRejected as error:
-            if str(error) in {'unknown_enum_value', 'missing_declared_column',
+            if str(error) not in {'unknown_enum_value', 'missing_declared_column',
                     'dtype_mismatch', 'dtype_reissue_required', 'unsupported_input',
                     'transport_not_lossless'}:
-                raise AgentError('reuse_input_incompatible',
-                    '新输入与原绑定不兼容，请创建新任务；未执行，未调用模型。') from None
-            raise
-        private['input_scope']=normalize_input_scope(frame,{'columns':list(private['binding']['mapping']['fields'])})
-        require(original['candidate_source'] == 'local_test_double' or self._execution_allowed(),
-                'synthetic_execution_authorization_required', '缺少本次合成数据执行风险授权。')
+                raise
+            rejection = str(error)
+        declared = private['binding']['mapping']['fields']
+        # Legacy receipts include the original full table. Dropping an extra
+        # column would change the receipt when recovering the saved projection.
+        if 'task_binding_sha256' not in original and any(c not in declared for c in frame):
+            rejection = rejection or binding_policy.EXTRA_COLUMN
+        if not rejection:
+            private['input_scope'] = normalize_input_scope(frame, {'columns': list(declared)})
         candidate = storage._read(self._path(key) / 'candidate.py')
         public_raw = storage._read(self._path(key) / 'public-bundle.json')
         require(storage._hash(candidate) == original['candidate_sha256'] and
                 public_raw == storage._bytes(original['public_bundle']),
                 'candidate_changed', '原始程序或批准的公开包已改变。')
+        return original, private, candidate, public_raw, rejection
+
+    def _reuse_authorized(self, original):
+        return original['candidate_source'] == 'local_test_double' or self._execution_allowed()
+
+    @serialized
+    def reuse_check(self, key, frame):
+        if getattr(self, 'lifecycle', None):
+            self.lifecycle.guard(key)
+            require(self.lifecycle.view(key)['state'] != 'RUNNING',
+                    'operation_active', '请等待当前操作结束再检查复用。')
+        original, private, _, _, rejection = self._prepare_reuse(key, frame)
+        binding = private['binding']
+        schema = public_schema(binding)
+        # Expand the binder's first rejection into local field diagnostics only.
+        # A clean display cannot override a rejection from the real request path.
+        gate = binding_policy.check_binding_compatibility(frame, binding['mapping'], schema)
+        issues = {r['symbol']: r['code'] for r in gate['reasons'] + gate['observed_drift']}
+        names = {symbol: name for name, symbol in binding['mapping']['fields'].items()}
+        fields = []
+        for field in schema['fields']:
+            symbol = field['name']
+            name, issue = names[symbol], issues.get(symbol)
+            actual = str(frame[name].dtype) if name in frame else None
+            if not issue and symbol in binding['enums']:
+                allowed = binding['enums'][symbol]['forward']
+                if any(value not in allowed for value in frame[name]):
+                    issue = 'unknown_enum_value'
+            fields.append(dict(column=name, expected=field['dtype'], actual=actual, issue=issue))
+        legacy = 'task_binding_sha256' not in original
+        extras = [c for c in frame if c not in binding['mapping']['fields']]
+        if legacy:
+            fields.extend(dict(column=c, expected=None, actual=str(frame[c].dtype),
+                               issue=binding_policy.EXTRA_COLUMN) for c in extras)
+        return dict(proposal_id=key, compatible=rejection is None, legacy=legacy,
+                    execution_authorized=self._reuse_authorized(original),
+                    fields=fields, ignored_columns=[] if legacy else extras)
+
+    @serialized
+    def reuse(self, key, frame):
+        """New run of the exact previous candidate against a compatible local snapshot."""
+        original, private, candidate, public_raw, rejection = self._prepare_reuse(key, frame)
+        require(not rejection, 'reuse_input_incompatible',
+                '新输入与原绑定不兼容，请创建新任务；未执行，未调用模型。')
+        require(self._reuse_authorized(original), 'synthetic_execution_authorization_required',
+                '缺少本次合成数据执行风险授权。')
         new_key = str(uuid.uuid4())
         self._path(new_key).mkdir()
         storage._publish(self._path(new_key) / 'private.json', storage._bytes(private))

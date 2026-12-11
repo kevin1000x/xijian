@@ -1,0 +1,141 @@
+"""Comparisons of already completed runs, independent of any model provider."""
+import json
+import os
+from pathlib import Path
+import uuid
+
+import pytest
+
+from tools import workbench_analysis as analysis
+
+
+def table(rows):
+    return {
+        'status': 'EXECUTED_UNVERIFIED', 'correctness': 'NOT_EVALUATED',
+        'columns': [{'key': 'g0', 'label': '地区', 'type': 'string'},
+                    {'key': 'd1', 'label': '净额', 'type': 'integer'}],
+        'rows': [{'g0': region, 'd1': amount} for region, amount in rows],
+    }
+
+
+def test_local_comparison_aligns_groups_and_preserves_missing_values():
+    from tools.workbench_comparison import compare_tables
+
+    before = table([('North', 150), ('South', 100), ('East', 80), ('Old', 23)])
+    after = table([('South', 145), ('East', 80), ('North', 170), ('New', 18)])
+    result = compare_tables(before, after, ['g0'])
+    by_region = {row['key0']: row for row in result['rows']}
+    assert {key: row['delta0'] for key, row in by_region.items()} == {
+        'North': 20, 'South': 45, 'East': 0, 'Old': None, 'New': None}
+    assert by_region['Old']['presence'] == '仅上期'
+    assert by_region['New']['presence'] == '仅本期'
+    assert by_region['New']['before0'] is None
+    assert result['correctness'] == 'NOT_EVALUATED'
+
+
+def test_local_compare_selects_last_matching_plan_and_checks_persisted_plan(tmp_path, monkeypatch):
+    from tools import workbench_comparison as compare
+    from test_workbench_analysis import spec
+
+    # Only the Windows ledger reader is substituted. Selection and comparison use real files.
+    (tmp_path / 'metadata').mkdir()
+    saved = {}
+    def add(day, net, plan):
+        key = str(uuid.uuid4())
+        meta = dict(id=key, name=str(day), spec=plan, status='EXECUTED_UNVERIFIED',
+                    created_at='2026-11-%02d 09:00:00' % day)
+        (tmp_path / 'metadata' / (key + '.json')).write_text(json.dumps(meta))
+        saved[key] = (dict(table([('North', net)]), run_id=key), plan)
+        return key
+
+    previous = add(1, 150, spec())
+    add(2, 99, spec(limit=1))
+    current = add(3, 170, spec())
+    add(4, 210, spec())
+    monkeypatch.setattr(analysis, 'recover_with_spec', lambda path: saved[path.name])
+    result = compare.local_comparison(tmp_path, current)
+    assert result['previous_run_id'] == previous
+    assert result['rows'][0]['delta0'] == 20
+    saved[previous] = (saved[previous][0], spec(limit=1))
+    with pytest.raises(analysis.WorkbenchError, match='口径'):
+        compare.local_comparison(tmp_path, current, previous)
+
+
+def agent_pair(before, after):
+    parent = {'id': 'A', 'proposal_sha256': 'approval', 'candidate_sha256': 'same-code',
+              'bundle_sha256': 'same-package', 'status': 'EXECUTED_UNVERIFIED',
+              'result': dict(before, run_id='old')}
+    reuse = dict(parent, id='B', version_kind='reuse', parent_id='A', reused_from='A',
+                 reused_approval_sha256='approval', result=dict(after, run_id='new'))
+    return {'A': parent, 'B': reuse}
+
+
+def test_compare_exact_program_reuse_never_guesses_multi_row_keys():
+    from tools.workbench_comparison import agent_comparison
+    records = agent_pair(table([('A', 13), ('B', None)]), table([('B', 2), ('A', 6)]))
+    assert agent_comparison(records, 'B', 'A', 'new', [])['needs_keys']
+    result = agent_comparison(records, 'B', 'A', 'new', ['g0'])
+    assert [row['delta0'] for row in result['rows']] == [None, -7]
+    with pytest.raises(analysis.WorkbenchError, match='对齐'):
+        agent_comparison(records, 'B', 'A', 'new', ['g0', 'g0'])
+    records['B']['result']['rows'][0]['g0'] = 'A'
+    with pytest.raises(analysis.WorkbenchError, match='重复'):
+        agent_comparison(records, 'B', 'A', 'new', ['g0'])
+
+
+@pytest.mark.parametrize('change', [
+    {'candidate_sha256': 'other'}, {'bundle_sha256': 'different'}, {'version_kind': 'repair'},
+    {'status': 'EXECUTION_UNKNOWN_BLOCKED'}, {'parent_id': 'unrelated'},
+    {'lifecycle': {'operation': {'status': 'started'}}},
+])
+def test_reject_changed_or_unfinished_comparisons(change):
+    from tools.workbench_comparison import agent_comparison
+    records = agent_pair(table([('a', 13)]), table([('a', 6)]))
+    records['B'].update(change)
+    with pytest.raises(analysis.WorkbenchError):
+        agent_comparison(records, 'B', 'A', 'new', [])
+
+
+def test_single_row_comparison_and_safe_csv():
+    from tools.workbench_comparison import agent_comparison
+    from tools.workbench_server import _wire, export_csv
+    records = agent_pair(table([('a', 13)]), table([('a', 6)]))
+    result = agent_comparison(records, 'B', 'A', 'new', [])
+    assert result['rows'][0]['delta0'] == -7
+    for record in records.values():
+        record['result']['rows'][0]['g0'] = '=SUM(A1)'
+    records['B']['result']['rows'][0]['d1'] = 2 ** 60
+    result = agent_comparison(records, 'B', 'A', 'new', ['g0'])
+    assert _wire(result)['rows'][0]['delta0'] == '1152921504606846963'
+    raw = export_csv(result).decode('utf-8-sig')
+    assert "'=SUM(A1)" in raw and '1152921504606846963' in raw
+
+
+def test_composite_keys_allow_repeated_labels_but_not_empty_components():
+    from tools.workbench_comparison import compare_tables
+    previous = table([('North', 7), ('North', 9)])
+    previous['columns'].append({'key': 'shop', 'label': '门店', 'type': 'integer'})
+    for i, row in enumerate(previous['rows']):
+        row['shop'] = i
+    current = dict(previous, rows=[dict(row) for row in reversed(previous['rows'])])
+    current['rows'][0]['d1'] = 10
+    assert [r['delta0'] for r in compare_tables(previous, current, ['g0', 'shop'])['rows']] == [1, 0]
+    current['rows'][0]['g0'] = ' '
+    with pytest.raises(analysis.WorkbenchError, match='空值'):
+        compare_tables(previous, current, ['g0', 'shop'])
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Requires Windows execution supervisor and file locks')
+def test_local_examples_after_reopening_store(tmp_path):
+    from tools.workbench_server import Store
+    from test_workbench_analysis import spec
+    store = Store(tmp_path)
+    plan = spec(group_by=['region'])
+    for metric, field in zip(plan['metrics'], ['revenue', 'cost']):
+        metric['column'] = field
+    for name in ('example-a.csv', 'example-b.csv'):
+        data = store.import_table({'name': name, 'text': (Path(__file__).parents[1] / name).read_text()})
+        payload = dict(dataset_id=data['dataset_id'], spec=plan)
+        result = store.run(dict(payload, confirmation=store.preview(payload)['confirmation']))
+    comparison = Store(tmp_path).compare({'run_id': result['run_id']})
+    assert {r['key0']: r['delta2'] for r in comparison['rows']} == {'North': 20, 'South': 45, 'East': 0}

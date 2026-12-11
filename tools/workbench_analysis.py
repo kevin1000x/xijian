@@ -341,7 +341,7 @@ def _recover_locked(root):
             'rows': result['rows'] if status == 'SUCCESS' else [],
             'warnings': result['warnings'] if status == 'SUCCESS' else [],
             'reason': reason if status == 'FAILED' else None, 'candidate_sha256': manifest['candidate_sha256'],
-            'binding_digest': binding['digest'], 'source': 'local_deterministic'}
+            'binding_digest': binding['digest'], 'source': 'local_deterministic'}, canonical
 
 
 @_guarded
@@ -373,12 +373,19 @@ def run_analysis(frame, spec, out_dir, *, limits=None):
         execute_once(root, manifest, records, candidate,
                      lambda record: _observation(record, manifest, binding, plan, columns, nullable),
                      limits=limits, executor=execute, boundary=_boundary)
-        return _recover_locked(root)
+        result, _ = _recover_locked(root)
+        return result
+
+
+def recover_analysis(out_dir):
+    """Validate and read a frozen outcome without executing or publishing recovery."""
+    result, _ = recover_with_spec(out_dir)
+    return result
 
 
 @_guarded
-def recover_analysis(out_dir):
-    """Validate and read a frozen outcome without executing or publishing recovery."""
+def recover_with_spec(out_dir):
+    """Read the result and its validated plan under the same ledger lock."""
     root = _path(out_dir)
     with storage._Writer(root):
         return _recover_locked(root)

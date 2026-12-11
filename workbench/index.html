@@ -31,7 +31,27 @@
         <div id="dataset-info" class="dataset-info" hidden><div class="dataset-name" id="dataset-name"></div><p id="dataset-size" class="muted small"></p><div id="column-list" class="column-list"></div></div>
       </section>
       <section class="plans-section" aria-labelledby="plans-heading"><div class="section-heading"><h2 id="plans-heading">我的分析方案</h2><span class="subtle-label">可复用</span></div><div id="plan-list"><p class="muted small">保存计算口径，下次换一张表继续用。</p></div></section>
-      <details class="agent-history"><summary>协作任务 <span class="subtle-label">材料与程序记录</span></summary><div id="agent-task-list"><p class="muted small">已保存任务将在这里显示。</p></div></details>
+      <details class="agent-history" id="agent-history">
+        <summary>协作任务 <span class="subtle-label">历史与复用</span></summary>
+        <form id="history-filter">
+          <input type="search" id="history-query" placeholder="本机别名或任务编号" aria-label="搜索本机别名或任务编号" maxlength="80" autocomplete="off">
+          <select id="history-status" aria-label="任务状态"><option value="">全部状态</option></select>
+          <button type="submit" class="button secondary">查找</button>
+        </form>
+        <form id="history-alias-form" hidden>
+          <label for="history-alias" id="history-alias-label"></label>
+          <input id="history-alias" placeholder="留空恢复默认名称" maxlength="80" autocomplete="off">
+          <button type="submit" class="text-button">保存本机别名</button>
+          <button id="history-alias-cancel" type="button" class="text-button">取消</button>
+        </form>
+        <div class="history-pages">
+          <button id="history-prev" type="button" class="text-button" hidden>上一页</button>
+          <span id="history-count" class="muted small" role="status"></span>
+          <button id="history-next" type="button" class="text-button" hidden>下一页</button>
+        </div>
+        <p id="history-warning" class="inline-warning small" role="status" hidden></p>
+        <div id="agent-task-list"><p class="muted small">已保存任务将在这里显示。</p></div>
+      </details>
       <details class="recent-runs"><summary>最近结果 <span class="subtle-label">已保存的运行</span></summary><div id="run-list"><p class="muted small">运行完成后，可在这里重新查看结果。</p></div></details>
       <div class="local-note"><span aria-hidden="true">○</span><p>表格在本机处理。<br>当前仅支持合成数据试用。</p></div>
     </aside>
@@ -151,7 +171,14 @@
           <button id="agent-continue-execution" type="button" class="button primary" hidden>继续处理已保存的程序</button>
           <button id="agent-remote-recover" type="button" class="button secondary" hidden>从原节点取回程序</button>
           <p id="agent-resume-note" class="muted small" hidden></p>
-          <button id="agent-reuse" type="button" class="button secondary" hidden>用当前数据复用此程序</button>
+          <div id="agent-reuse-panel" hidden>
+            <div class="agent-actions">
+              <button id="agent-reuse-check" type="button" class="button secondary">检查复用兼容性</button>
+              <span class="muted small">导入新表后检查字段。检查只在本机进行，不执行程序，也不调用模型。</span>
+            </div>
+            <div id="reuse-report" aria-live="polite"></div>
+            <button id="agent-reuse" type="button" class="button primary" hidden>确认用当前数据复用此程序</button>
+          </div>
           <button id="agent-interpret" type="button" class="button secondary" hidden>解读本次内部结果</button>
           <ol id="agent-events" class="agent-events" aria-label="实际协作事件"></ol>
           <p id="agent-interpretation" class="agent-interpretation" hidden></p>
@@ -175,9 +202,27 @@
       <section id="results" class="results-section" aria-labelledby="results-heading" hidden>
         <div class="section-heading"><div><span class="step-index">03</span><h3 id="results-heading">分析结果</h3></div><a id="export-link" class="button secondary" download>导出 CSV <span aria-hidden="true">↓</span></a></div>
         <div class="result-meta"><span id="result-status" class="result-status">已执行 · 数值未经独立认证</span><span id="result-count" class="muted small"></span></div><p id="result-context" class="muted small"></p><div id="result-warnings" class="warnings"></div>
-        <div class="result-tabs" role="tablist" aria-label="结果视图"><button id="table-tab" type="button" role="tab" aria-controls="table-panel" aria-selected="true">表格</button><button id="chart-tab" type="button" role="tab" aria-controls="chart-panel" aria-selected="false">图表</button></div>
+        <div class="result-tabs" role="tablist" aria-label="结果视图">
+          <button id="table-tab" type="button" role="tab" aria-controls="table-panel" aria-selected="true">表格</button>
+          <button id="chart-tab" type="button" role="tab" aria-controls="chart-panel" aria-selected="false">图表</button>
+          <button id="compare-tab" type="button" role="tab" aria-controls="compare-panel" aria-selected="false" hidden>与上次比较</button>
+        </div>
         <div id="table-panel" role="tabpanel" aria-labelledby="table-tab"><div id="result-table" class="table-scroll" tabindex="0" aria-label="分析结果表，可横向滚动"></div></div>
         <div id="chart-panel" role="tabpanel" aria-labelledby="chart-tab" hidden><label class="chart-picker">图表指标<select id="chart-metric"></select></label><div id="chart" class="bar-chart"></div><p id="chart-note" class="muted small"></p></div>
+        <div id="compare-panel" role="tabpanel" aria-labelledby="compare-tab" hidden>
+          <div class="compare-controls">
+            <label id="compare-previous-label" hidden>上期结果<select id="compare-previous"></select></label>
+            <label id="compare-metric-label" hidden>指标<select id="compare-metric"></select></label>
+            <button type="button" id="compare-export" class="button secondary" hidden>导出全部差异 CSV</button>
+          </div>
+          <fieldset id="compare-keys" hidden>
+            <legend>选择能唯一标识每行的对齐列</legend>
+            <div id="compare-key-list"></div>
+            <button type="button" id="compare-apply" class="button secondary">按所选列比较</button>
+          </fieldset>
+          <p id="compare-note" class="muted small" role="status"></p>
+          <div id="compare-table" class="table-scroll" tabindex="0" aria-label="两期对比表，可横向滚动" hidden></div>
+        </div>
         <details class="result-details"><summary>运行信息</summary><dl id="run-details"></dl></details>
         <div id="save-plan-section" class="save-plan"><div><h4>这个分析，下次还用。</h4><p class="muted small">保存口径后，导入同字段的新表即可复用。</p></div><form id="save-form"><label class="sr-only" for="plan-name">分析方案名称</label><input id="plan-name" placeholder="为这个分析命名" maxlength="80" required><button class="button secondary" type="submit">保存方案</button></form></div>
       </section>

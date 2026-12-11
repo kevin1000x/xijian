@@ -17,7 +17,7 @@ import time
 import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile, BadZipFile
 
 from runtime.analysis_runner import pd
@@ -799,6 +799,7 @@ class Store:
         _fail('未支持的企业 Agent 操作。','mcp_tool_rejected')
 
     def agent_action(self, action, payload):
+        if action == 'alias': return self.agent.set_alias(payload.get('proposal_id'), payload.get('alias'))
         if action=='advance': return self.lifecycle.advance(payload.get('proposal_id'),payload.get('proposal_sha256'))
         if action=='cancel-task': return self.lifecycle.cancel(payload.get('proposal_id'))
         if action in {'draft','revise'}:
@@ -811,10 +812,15 @@ class Store:
             result=self.agent.revise(key,None,payload.get('task'),**options)
             if source.exists(): _atomic(self._task_input_path(result['id']),_json(source.read_bytes()))
             return result
-        if action in {'draft','reuse','revise'}:
+        if action in {'draft','reuse','reuse-check','revise'}:
             with self.lock:
                 _,frame=self._dataset(payload.get('dataset_id'))
                 frame=frame.copy(deep=True)
+            if action == 'reuse-check':
+                if set(payload) != {'proposal_id', 'dataset_id'}:
+                    _fail('请选择原任务和本次输入。')
+                report = self.agent.reuse_check(_id(payload['proposal_id']), frame)
+                return dict(report, dataset_id=payload['dataset_id'])
             if action=='draft':
                 self._select_external()
                 result=self.agent.draft(frame,payload.get('task'),**options)
@@ -868,6 +874,17 @@ class Store:
             except (OSError, ValueError, KeyError):
                 continue
         return results
+
+    def compare(self, payload):
+        from tools.workbench_comparison import agent_comparison, local_comparison
+        run_id = _id(payload.get('run_id'))
+        if 'proposal_id' in payload:
+            return agent_comparison(self.agent, _id(payload['proposal_id']),
+                                    _id(payload.get('previous_proposal_id')), run_id,
+                                    payload.get('key_columns', []))
+        previous = _id(payload['previous_run_id']) if 'previous_run_id' in payload else None
+        with self.lock:
+            return local_comparison(self.root, run_id, previous)
 
     def recover(self, key):
         path = self.root / 'runs' / _id(key)
@@ -963,6 +980,11 @@ def make_server(store, port=0):
                         host=store.host_status(),configuration=store.internal_configuration,external_configuration=store.external_configuration,token_budget=store.budget_view())))
                 elif path == '/api/agent/tasks':
                     self.send(200, _bytes(_wire(store.agent.history())))
+                elif path == '/api/agent/history':
+                    args = parse_qs(urlsplit(self.path).query, max_num_fields=3)
+                    history = store.agent.gui_history(args.get('q', [''])[0], args.get('status', [''])[0],
+                                                      int(args.get('page', ['1'])[0]))
+                    self.send(200, _bytes(history))
                 elif path == '/api/external/agents':
                     self.send(200, _bytes(store.external_agents.view()))
                 elif path.startswith('/api/agent/tasks/'):
@@ -1001,6 +1023,14 @@ def make_server(store, port=0):
                                            self.headers.get('X-Workbench-MCP-Token'))
                     self.send(200,_bytes(_wire(result)))
                     return
+                if urlsplit(self.path).path == '/api/compare/export':
+                    result = store.compare(payload)
+                    self.send(200, export_csv(result), 'text/csv; charset=utf-8',
+                              {'Content-Disposition': 'attachment; filename="comparison.csv"'})
+                    return
+                if urlsplit(self.path).path == '/api/compare':
+                    self.send(200, _bytes(_wire(store.compare(payload))))
+                    return
                 if urlsplit(self.path).path == '/api/agent/configure':
                     self.send(200,_bytes(store.configure_agent(payload)))
                     return
@@ -1030,7 +1060,7 @@ def make_server(store, port=0):
                     return
                 routes = {'/api/import': store.import_table, '/api/preview': store.preview, '/api/run': store.run, '/api/plans': store.save_plan}
                 agent_routes = {'/api/agent/' + name: name for name in
-                                ('draft', 'disclosure', 'publish', 'generate', 'run', 'interpret', 'reuse', 'revise', 'public-test', 'repair', 'remote-recover', 'advance', 'cancel-task')}
+                                ('alias', 'draft', 'disclosure', 'publish', 'generate', 'run', 'interpret', 'reuse', 'reuse-check', 'revise', 'public-test', 'repair', 'remote-recover', 'advance', 'cancel-task')}
                 route = urlsplit(self.path).path
                 if route in agent_routes:
                     self.send(200, _bytes(_wire(store.agent_action(agent_routes[route], payload))))

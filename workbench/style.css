@@ -6,6 +6,28 @@
 .connection-settings{margin:16px 0;padding:16px;border:1px solid var(--line,#d8ded7);border-radius:8px}.connection-settings summary{cursor:pointer;font-weight:600}.connection-settings label{display:block;margin:12px 0}.connection-settings input,.connection-settings select{display:block;width:100%;margin-top:6px}.connection-settings .field-checkbox{display:flex;align-items:center;gap:8px}.connection-settings .field-checkbox input{width:auto;margin:0}.connection-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:0 14px}.connection-grid[hidden]{display:none}#mcp-config-text{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
 
 .mcp-onboarding{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:16px 0}.mcp-onboarding p{flex-basis:100%}.task-lifecycle{padding:12px 16px;margin:16px 0;border-left:3px solid var(--forest);background:var(--sage);font-size:13px;overflow-wrap:anywhere}.task-lifecycle.attention{border-color:var(--danger);background:var(--danger-bg)}.cancel-task{color:var(--danger)}.agent-actions{flex-wrap:wrap}#agent-sync{margin-left:auto;font-variant-numeric:tabular-nums}#app-version{overflow-wrap:anywhere}@media(max-width:700px){#agent-sync{margin-left:0}.mcp-onboarding{align-items:flex-start}}
+/* Local collaboration history */
+.agent-history{margin-top:20px;font-size:12px;min-width:0}
+.agent-history summary{cursor:pointer}
+#history-filter{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;margin:12px 0}
+#history-query{grid-column:1/-1}
+#history-filter select,#history-filter input,#history-alias{font-size:12px;min-width:0;width:100%}
+#history-filter button{font-size:12px;padding:6px 12px}
+#history-alias-form{padding:10px;background:var(--surface);border:1px solid var(--line);border-radius:6px}
+#history-alias{margin-top:6px}
+#history-alias-form button+button{margin-left:16px}
+.history-pages,.history-row{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.history-pages{min-height:32px}
+#agent-task-list{max-height:54vh;overflow:auto}
+.history-row{border-bottom:1px solid var(--line)}
+.history-row button:first-child{flex:1;display:grid;text-align:left;gap:4px;background:transparent;padding:10px 0;font-size:12px;color:var(--ink);overflow-wrap:anywhere}
+.history-row button:first-child:hover,.history-ready{color:var(--forest)}
+.history-row button+button{flex:none}
+#agent-reuse-panel{margin:14px 0;border-top:1px solid var(--line);padding-top:4px}
+#reuse-report{max-width:100%;overflow:auto;overflow-wrap:anywhere;font-size:13px}
+#reuse-report td,#reuse-report th{white-space:normal;min-width:90px;text-align:left}
+#reuse-report .reuse-error{color:var(--danger)}
+#agent-reuse{margin-top:12px}
 /* Local external Agent catalog, sharing the workbench's restrained controls. */
 .external-agents{border-top:1px solid #d7ded1;margin-top:24px;padding-top:20px}
 .external-agent-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px;margin:18px 0}
@@ -19,3 +41,13 @@
 #external-agent-message{overflow-wrap:anywhere}
 #app-version{display:inline-block;white-space:normal;flex-shrink:0}
 @media(max-width:700px){.page-heading{flex-wrap:wrap}#app-version{font-size:10px}}
+
+.compare-controls, #compare-key-list { display:flex; gap:12px; flex-wrap:wrap; align-items:end; }
+.compare-controls label { display:grid; gap:4px; min-width:0; max-width:100%; font-size:13px; }
+.compare-controls select { min-width:0; max-width:100%; text-overflow:ellipsis; }
+.compare-controls #compare-previous-label { flex:1 1 260px; }
+#compare-keys { min-width:0; border:1px solid var(--line); padding:12px 16px; margin:0; }
+#compare-key-list { margin-bottom:12px; }
+#compare-key-list label { display:flex; align-items:center; gap:6px; overflow-wrap:anywhere; }
+#compare-note { margin:12px 0; }
+#compare-table td:last-child { font-weight:600; }

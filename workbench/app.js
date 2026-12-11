@@ -30,6 +30,7 @@ async function task(action){
 }
 function invalidate(){
   state.revision++;state.preview=null;$("confirmation").hidden=true;
+  clearReuseCheck();
   if(state.result){
     message("草稿已修改，尚未重新运行。下方保留的是先前结果。");
     if(!state.resultContext?.historical){$("result-status").textContent="上一版结果 · 当前草稿尚未运行";$("result-context").textContent="以下是上一版结果，来自「"+(state.resultContext?.name||"先前数据")+"」。当前数据或任务已修改，尚未重新计算。";}
@@ -234,9 +235,142 @@ function renderResult(result,historical=null,submitted=null){
   if(successful)renderTable($("result-table"),columns,rows);else{$("result-table").replaceChildren(el("p",reason+(unknown?" 为避免重复执行，该次运行已阻断。请保留运行编号并联系维护者检查。":" 请检查数值范围与计算口径；调整后重新查看口径，再发起新的运行。"),"inline-warning"));}
   const chartMetrics=columns.filter(column=>column.type!=="string"&&(!(result.source==="local_deterministic"||!result.source)||!column.key.startsWith("g")));$("chart-metric").replaceChildren();chartMetrics.forEach(column=>{const option=el("option",column.label);option.value=column.key;$("chart-metric").append(option);});
   $("run-details").replaceChildren();[["计算来源",result.source==="local_deterministic"||!result.source?"本地规则组合":result.source==="local_test_double"?"离线测试程序 · 无模型调用":result.source],["运行状态",result.status],["正确性状态",result.correctness],["运行编号",result.run_id]].forEach(([key,value])=>$("run-details").append(el("dt",key),el("dd",display(value))));
+  resetComparison(result, successful);
   switchTab("table");if(successful)renderChart();else $("chart").replaceChildren();$("results").scrollIntoView({behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth",block:"start"});return successful;
 }
-function switchTab(kind){["table","chart"].forEach(name=>{$(name+"-tab").setAttribute("aria-selected",String(name===kind));$(name+"-tab").tabIndex=name===kind?0:-1;$(name+"-panel").hidden=name!==kind;});}
+
+const resultViews = ["table", "chart", "compare"];
+function switchTab(kind) {
+  for (const name of resultViews) {
+    $(name + "-tab").setAttribute("aria-selected", String(name === kind));
+    $(name + "-tab").tabIndex = name === kind ? 0 : -1;
+    $(name + "-panel").hidden = name !== kind;
+  }
+  $("export-link").hidden = kind === "compare" || state.result?.status !== "EXECUTED_UNVERIFIED";
+  if (kind === "compare" && !comparison.data && !comparison.loading) loadComparison();
+}
+
+let comparison;
+function resetComparison(result, successful) {
+  const record = state.agentTask?.record;
+  const local = result.source === "local_deterministic";
+  const reused = record?.version_kind === "reuse" && record.result?.run_id === result.run_id;
+  $("compare-tab").hidden = !successful || !(local || reused);
+  const request = {run_id: result.run_id};
+  if (!local && reused) {
+    request.proposal_id = record.proposal_id;
+    request.previous_proposal_id = record.parent_id;
+  }
+  comparison = {request, loading: false, data: null};
+  $("compare-previous-label").hidden = true;
+  $("compare-keys").hidden = true;
+  $("compare-key-list").replaceChildren();
+  clearDifferences("");
+}
+
+function clearDifferences(note) {
+  comparison.data = null;
+  $("compare-table").hidden = true;
+  $("compare-table").replaceChildren();
+  $("compare-metric-label").hidden = true;
+  $("compare-export").hidden = true;
+  $("compare-note").textContent = note;
+}
+
+function showDifferences() {
+  const {columns, rows} = comparison.data;
+  const metric = Number($("compare-metric").value);
+  const showPresence = rows.some(row => row.presence !== "两期都有");
+  const visible = columns.filter(column => {
+    if (column.key === "presence") return showPresence;
+    return column.metric === undefined || column.metric === metric;
+  }).map(column => {
+    if (column.metric === undefined) return column;
+    return {...column, label: column.label.split(" · ")[0]};
+  });
+  const delta = "delta" + metric;
+  const formatted = rows.map(row => {
+    const value = row[delta];
+    return value > 0 ? {...row, [delta]: "+" + value} : row;
+  });
+  renderTable($("compare-table"), visible, formatted);
+  $("compare-table").hidden = false;
+}
+
+async function loadComparison() {
+  // A late response cannot replace the comparison for a newer run or key selection.
+  const view = comparison = {...comparison, loading: true};
+  clearDifferences("正在核对两次运行记录…");
+  try {
+    const data = await api("/api/compare", view.request);
+    if (comparison !== view) return;
+    if (data.needs_keys) {
+      $("compare-keys").hidden = false;
+      if (!$("compare-key-list").childElementCount) {
+        for (const column of state.result.columns) {
+          const box = el("input");
+          box.type = "checkbox";
+          box.value = column.key;
+          const label = el("label");
+          label.append(box, column.label);
+          $("compare-key-list").append(label);
+        }
+      }
+      $("compare-note").textContent = "两期将按所选列的值对齐，可组合多列。";
+      return;
+    }
+    if (data.choices) {
+      const select = $("compare-previous");
+      select.replaceChildren(...data.choices.map(run =>
+        new Option(run.name + " · " + run.created_at + " · " + run.id.slice(0, 8), run.id)));
+      select.value = data.previous_run_id;
+      view.request = {...view.request, previous_run_id: select.value};
+      $("compare-previous-label").hidden = false;
+    }
+    view.data = data;
+    const picker = $("compare-metric");
+    picker.replaceChildren(...data.metrics.map((label, i) => new Option(label, String(i))));
+    picker.selectedIndex = data.metrics.length - 1;
+    $("compare-metric-label").hidden = false;
+    picker.disabled = data.metrics.length === 1;
+    $("compare-export").hidden = false;
+    const source = data.choices ? "" : "与原任务 " + view.request.previous_proposal_id.slice(0, 8) + " 比较。";
+    const limit = data.limit ? "仅比较各期前 " + data.limit + " 行。" : "";
+    $("compare-note").textContent = source + limit + "变化额为本期减上期。缺失或为空时显示 —。";
+    showDifferences();
+  } catch (error) {
+    if (comparison === view) clearDifferences(error.message);
+  } finally {
+    view.loading = false;
+  }
+}
+
+$("compare-previous").addEventListener("change", event => {
+  comparison.request = {...comparison.request, previous_run_id: event.target.value};
+  loadComparison();
+});
+$("compare-metric").addEventListener("change", showDifferences);
+$("compare-key-list").addEventListener("change", () => {
+  comparison = {...comparison, loading: false, request: {...comparison.request, key_columns: []}};
+  clearDifferences("选择完成后，按所选列重新比较。");
+});
+$("compare-apply").addEventListener("click", () => {
+  const selected = $("compare-key-list").querySelectorAll("input:checked");
+  comparison.request = {...comparison.request, key_columns: Array.from(selected, box => box.value)};
+  loadComparison();
+});
+$("compare-export").addEventListener("click", () => task(async () => {
+  const response = await fetch("/api/compare/export", {
+    method: "POST", headers: {"Content-Type": "application/json", "X-Workbench-Token": state.token},
+    body: JSON.stringify(comparison.request)
+  });
+  if (!response.ok) throw new Error((await response.json()).error.message);
+  const link = el("a");
+  link.href = URL.createObjectURL(await response.blob());
+  link.download = "comparison.csv";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}));
 function renderChart(){
   const container=$("chart");container.replaceChildren();if(!state.result)return;
   const key=$("chart-metric").value,groups=state.result.columns.filter(column=>(state.result.source==="local_deterministic"||!state.result.source)?column.key.startsWith("g"):column.type==="string");
@@ -279,8 +413,19 @@ $("run-button").addEventListener("click",()=>task(async()=>{
   if(revision!==state.revision)return;const successful=renderResult(result,null,submitted);state.runs=[{id:result.run_id,name:state.dataset.name,created_at:new Date().toISOString(),status:result.status},...state.runs.filter(run=>run.id!==result.run_id)];renderRuns();message(successful?"分析完成。可以导出结果，或保存口径供下次复用。":result.status==="UNKNOWN_BLOCKED"?"运行状态未知，已阻断重复执行。请保留运行编号并联系维护者检查。":"执行未成功，没有可用结果。请查看原因，调整数据或口径后重新确认。",!successful);
 }));
 $("save-form").addEventListener("submit",event=>{event.preventDefault();task(async()=>{const name=$("plan-name").value.trim();if(!name)throw new Error("请填写分析方案名称。");if(!state.resultContext?.spec||state.resultContext.historical||state.resultContext.revision!==state.revision)throw new Error("当前草稿尚未运行，不能作为所示结果的方案保存。");const plan=await api("/api/plans",{name,dataset_id:state.resultContext.dataset_id,spec:clone(state.resultContext.spec)});state.plans=[plan,...state.plans.filter(item=>item.id!==plan.id)];renderPlans();message("已保存「"+name+"」。换一张字段相同的表即可再次使用。");});});
-$("table-tab").addEventListener("click",()=>switchTab("table"));$("chart-tab").addEventListener("click",()=>switchTab("chart"));
-document.querySelector(".result-tabs").addEventListener("keydown",event=>{if(["ArrowLeft","ArrowRight","Home","End"].includes(event.key)){event.preventDefault();const kind=event.key==="Home"?"table":event.key==="End"?"chart":$("table-tab").getAttribute("aria-selected")==="true"?"chart":"table";switchTab(kind);$(kind+"-tab").focus();}});
+for (const name of resultViews) $(name + "-tab").addEventListener("click", () => switchTab(name));
+document.querySelector(".result-tabs").addEventListener("keydown", event => {
+  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+  event.preventDefault();
+  const views = resultViews.filter(name => !$(name + "-tab").hidden);
+  const current = views.findIndex(name => $(name + "-tab") === event.target);
+  let next = current + (event.key === "ArrowLeft" ? -1 : 1);
+  if (event.key === "Home") next = 0;
+  if (event.key === "End") next = views.length - 1;
+  const kind = views[(next + views.length) % views.length];
+  switchTab(kind);
+  $(kind + "-tab").focus();
+});
 $("chart-metric").addEventListener("change",renderChart);
 $("shutdown-button").addEventListener("click",()=>task(async()=>{await api("/api/shutdown",{});$("service-status").textContent="服务已停止";state.token=null;state.stopped=true;message("本地服务已停止。下次从桌面入口重新打开工作台。");window.setTimeout(()=>document.querySelectorAll("button,input,select,textarea").forEach(control=>control.disabled=true),0);}));
 task(async()=>{const bootstrap=await api("/api/bootstrap");state.token=bootstrap.csrf_token;$("app-version").textContent=bootstrap.version||bootstrap.app_version||"本地开发版";state.plans=bootstrap.plans||[];state.runs=bootstrap.runs||[];renderPlans();renderRuns();message("");});
@@ -359,7 +504,7 @@ function renderGrantedScopes(reg){
 function updateAgentControls(){
   const record=state.agentTask?.record,blocked=taskBlocked(record),active=lifecycleActive(record);
   $("agent-cancel-task").hidden=!record;$("agent-cancel-task").disabled=!record||blocked||["INTERPRETED_UNVERIFIED","DRAFT_FAILED","EXECUTION_FAILED"].includes(record.status);
-  ["agent-publish","agent-continue-generation","agent-continue-execution","agent-interpret","agent-public-test","agent-repair","agent-reuse"].forEach(id=>{if(blocked||active)$(id).hidden=true;});
+  ["agent-publish","agent-continue-generation","agent-continue-execution","agent-interpret","agent-public-test","agent-repair","agent-reuse-panel"].forEach(id=>{if(blocked||active)$(id).hidden=true;});
   $("agent-remote-recover").hidden=!canRecoverRemoteCandidate(record);
   $("agent-remote-recover").disabled=state.busy||state.agentReadiness?.external?.node?.node_id!==record?.generation_receipt?.node_id;
   $("agent-mcp-admit").hidden=!state.registration;$("agent-mcp-admit").disabled=state.busy||!state.dataset;
@@ -387,10 +532,11 @@ async function pollAgent(){
   state.polling=true;const controller=new AbortController(),timeout=window.setTimeout(()=>controller.abort(),10000);
   const entry=state.agentTask,revision=state.revision;
   try{
-    const requests=[api("/api/agent/readiness",undefined,controller.signal),api("/api/agent/tasks",undefined,controller.signal)];
+    const requests=[api("/api/agent/readiness",undefined,controller.signal)];
     if(entry)requests.push(api("/api/agent/tasks/"+encodeURIComponent(entry.record.proposal_id),undefined,controller.signal));
-    const [info,tasks,record]=await Promise.all(requests);if(state.busy)return;
-    renderReadiness(info);renderAgentTasks(tasks);
+    if($("agent-history").open)requests.push(refreshAgentTasks(controller.signal));
+    const [info,record]=await Promise.all(requests);if(state.busy)return;
+    renderReadiness(info);
     if(record&&state.agentTask===entry&&revision===state.revision){
       if(JSON.stringify(record)!==JSON.stringify(entry.record)){
         const expanded=Array.from($("agent-public-files").querySelectorAll("details")).map(n=>n.open);
@@ -449,7 +595,7 @@ function renderAgent(record,snapshot){
   if(record.public_preview){const details=el("details"),summary=el("summary","查看公开包内容"),pre=el("pre",record.public_preview);details.open=record.status==="AWAITING_PUBLICATION_APPROVAL";details.append(summary,pre);$("agent-public-files").append(details);}
   if(record.candidate_preview){const details=el("details"),summary=el("summary","查看收到的原始程序"),pre=el("pre",record.candidate_preview);details.append(summary,pre);$("agent-public-files").append(details);}
   $("agent-public-digest").textContent="提案摘要："+(record.proposal_sha256||"尚未形成")+(record.candidate_sha256?" · 程序摘要："+record.candidate_sha256:"");
-  const statusLabels={AWAITING_INTERNAL_PROPOSAL:"等待企业 Agent 提案",AWAITING_PUBLICATION_APPROVAL:"待批准公开材料",PUBLISHED:"已发布",CANDIDATE_READY:"已收到程序",EXECUTED_UNVERIFIED:"已内部执行",INTERPRETED_UNVERIFIED:"已返回内部解读",DRAFT_FAILED:"任务草拟失败",DRAFT_UNKNOWN_BLOCKED:"内部请求待核对",GENERATION_UNKNOWN_BLOCKED:"外部交付未知 · 不重复发送",EXECUTION_UNKNOWN_BLOCKED:"内部执行待核对",INTERPRETATION_UNKNOWN_BLOCKED:"解释请求未知 · 保留结果",EXECUTION_FAILED:"执行失败"};$("agent-bundle-state").textContent=statusLabels[record.status]||record.status||"待发布";
+  $("agent-bundle-state").textContent=statusLabels[record.status]||record.status||"待发布";
   $("agent-publish").hidden=true;
   $("agent-field-disclosure").replaceChildren();
   if(!state.agentTask.stale&&!snapshot.historical&&record.status==="AWAITING_PUBLICATION_APPROVAL")loadFieldDisclosure(state.agentTask);
@@ -458,7 +604,8 @@ function renderAgent(record,snapshot){
   $("agent-continue-execution").hidden=!mayContinue||record.status!=="CANDIDATE_READY"||!record.candidate_sha256||(record.public_test&&record.public_test.status!=="PASSED");
   const resumeMessage=record.public_test?.status==="ISOLATION_BLOCKED"?"Windows 隔离运行环境未通过检查，内部执行已停止，当前候选和修复名额已保留。":record.public_test&&record.public_test.status!=="PASSED"?"此候选未通过公开检查，内部执行入口已暂停。查看公开失败后准备修复版本；未知测试不重跑。":record.status==="PUBLISHED"?"公开材料已批准，尚未登记外部请求。继续时使用已保存的同一份材料。":record.status==="CANDIDATE_READY"?"原程序已保存，尚未提交执行。继续时使用此任务原有的输入快照，不使用当前新导入的表。":["GENERATION_UNKNOWN_BLOCKED","EXECUTION_UNKNOWN_BLOCKED"].includes(record.status)?"这一步已提交，结果尚未确认。可刷新查看最新记录，不能从这里重复发送或执行。":"";
   $("agent-resume-note").textContent=resumeMessage;$("agent-resume-note").hidden=!resumeMessage;
-  $("agent-reuse").hidden=!record.candidate_sha256||!record.result||record.result.status!=="EXECUTED_UNVERIFIED"||(record.public_test&&record.public_test.status!=="PASSED");
+  clearReuseCheck();
+  $("agent-reuse-panel").hidden=!canCheckReuse(record);
   $("agent-events").replaceChildren();const eventLabels={public_repair_prepared:"新公开修复版本已准备，等待批准",task_revision_prepared:"已保留上一版本并准备新任务",enterprise_context_prepared:"已准备企业 Agent 上下文",enterprise_interpretation_received:"已接收企业 Agent 提交的结果说明",internal_request_started:"已请求内部模型，等待返回",proposal_validated:"公开任务已形成，等待批准",exact_publication_approved:"已批准并发布本次公开材料",external_request_started:"已开始外部生成请求",original_candidate_received:"已接收原始候选程序",remote_candidate_recovered:"已从原节点取回原程序",original_candidate_reused:"已复用原始程序，本次未调用模型",external_response_unresolved:"外部交付状态未知，已阻止重复发送",execution_started:"已提交内部执行",execution_observed:"内部执行状态已记录",internal_interpretation_started:"已请求内部模型解读实际结果",internal_interpretation_received:"已收到内部结果解读",internal_interpretation_unresolved:"内部解释请求状态未知，已保留结果",internal_request_failed_or_invalid:"内部请求失败或提案不符合契约"};(record.events||[]).forEach(event=>{const item=el("li",event.sequence+" · "+(record.source==="local_test_double"?"[离线测试] ":"")+(eventLabels[event.kind]||event.kind));item.title=event.status||"";$("agent-events").append(item);});
   const explanation=record.interpretation;$("agent-interpretation").hidden=!explanation;$("agent-interpretation").textContent=explanation?(explanation.source==="local_test_double"?"离线测试解释（无模型调用）\n":explanation.source==="enterprise_mcp"?"企业 Agent 提交的解读（未经独立认证）\n":"内部模型解读（未经独立认证）\n")+(explanation.text||""):"";
   $("agent-mcp").hidden=true;
@@ -555,27 +702,158 @@ $("agent-interpret").addEventListener("click",()=>task(async()=>{
   const entry=state.agentTask;if(!entry||entry.stale)throw new Error("任务已修改，请查看原任务记录。");const result=entry.record.result;
   const record=await api("/api/agent/interpret",{proposal_id:entry.record.proposal_id,run_id:result.run_id});if(entry.snapshot.revision===state.revision)renderAgent(record,entry.snapshot);
 }));
+const statusLabels={
+  AWAITING_INTERNAL_PROPOSAL:"等待企业 Agent 提案",AWAITING_PUBLICATION_APPROVAL:"待批准公开材料",PUBLISHED:"已发布",
+  CANDIDATE_READY:"已收到程序",EXECUTED_UNVERIFIED:"已内部执行",INTERPRETED_UNVERIFIED:"已返回内部解读",
+  DRAFT_FAILED:"任务草拟失败",DRAFT_UNKNOWN_BLOCKED:"内部请求待核对",GENERATION_UNKNOWN_BLOCKED:"外部交付未知 · 不重复发送",
+  EXECUTION_UNKNOWN_BLOCKED:"内部执行待核对",INTERPRETATION_UNKNOWN_BLOCKED:"解释请求未知 · 保留结果",
+  EXECUTION_FAILED:"执行失败",CANCELLED:"已取消",RUNNING:"处理中",UNKNOWN_BLOCKED:"状态未知"
+};
+const historyView={page:1,q:"",status:"",request:0};
 refreshAgent();
-async function refreshAgentTasks(){
-  renderAgentTasks(await api("/api/agent/tasks"));
+async function refreshAgentTasks(signal){
+  const {q,status,page}=historyView,request=++historyView.request;
+  try{
+    const data=await api("/api/agent/history?"+new URLSearchParams({q,status,page}),undefined,signal);
+    if(request!==historyView.request)return;
+    historyView.page=data.page;
+    renderAgentTasks(data);
+  }catch(error){
+    if(request===historyView.request)$("history-count").textContent="任务列表更新失败，请重新查找。";
+  }
 }
+function searchHistory(event){
+  event.preventDefault();
+  Object.assign(historyView,{q:$("history-query").value.trim(),status:$("history-status").value,page:1});
+  return refreshAgentTasks();
+}
+$("history-filter").addEventListener("submit",searchHistory);
+$("history-status").addEventListener("change",searchHistory);
+$("agent-history").addEventListener("toggle",()=>{if($("agent-history").open)refreshAgentTasks();});
+$("history-prev").addEventListener("click",()=>{historyView.page--;return refreshAgentTasks();});
+$("history-next").addEventListener("click",()=>{historyView.page++;return refreshAgentTasks();});
+$("history-alias-cancel").addEventListener("click",()=>{$("history-alias-form").hidden=true;});
+$("history-alias-form").addEventListener("submit",event=>{
+  event.preventDefault();
+  return task(async()=>{
+    await api("/api/agent/alias",{proposal_id:historyView.editing,alias:$("history-alias").value});
+    $("history-alias-form").hidden=true;
+    await refreshAgentTasks();
+  });
+});
 function renderAgentTasks(data){
-  const records=Array.isArray(data)?data:(data.tasks||[]),container=$("agent-task-list"),signature=JSON.stringify(records);if(signature===state.taskListSignature)return;state.taskListSignature=signature;container.replaceChildren();
-  if(!records.length){container.append(el("p","尚无协作任务。","muted small"));return;}
-  records.slice(0,20).forEach(item=>{const button=el("button",(item.task||item.title||"任务 "+(item.proposal_id||item.id).slice(0,8)).slice(0,60),"plan-item");button.type="button";button.title=item.status||"";button.addEventListener("click",()=>task(async()=>{
-    const record=await api("/api/agent/tasks/"+encodeURIComponent(item.proposal_id||item.id)),snapshot={revision:state.revision,name:"历史协作任务",spec:null,historical:true};
-    if(["AWAITING_INTERNAL_PROPOSAL","AWAITING_PUBLICATION_APPROVAL","PUBLISHED","CANDIDATE_READY"].includes(record.status)){let saved=null;try{saved=JSON.parse(sessionStorage.getItem("agent-context-"+record.proposal_id));}catch(_){}Object.assign(snapshot,saved||{},{historical:false});}
-    renderAgent(record,snapshot);
-    if(record.result)renderResult(record.result,{name:"历史协作任务"});agentStatus(["AWAITING_INTERNAL_PROPOSAL","AWAITING_PUBLICATION_APPROVAL","PUBLISHED","CANDIDATE_READY"].includes(record.status)?"已恢复待处理任务，继续使用此任务原有的输入快照。":"已读取保存的协作任务；没有再次生成或执行。新任务请从上方重新提出。");
-  }));container.append(button);});
+  const {tasks,total,page,page_size,statuses}=data,pages=Math.max(1,Math.ceil(total/page_size));
+  $("history-count").textContent=total+" 项 · 第 "+page+"/"+pages+" 页";
+  $("history-warning").hidden=!data.unreadable;
+  $("history-warning").textContent=data.unreadable?data.unreadable+" 项记录无法读取，已保留原文件。":"";
+  $("history-prev").hidden=page===1;$("history-next").hidden=page===pages;
+  const signature=JSON.stringify(data);
+  if(signature===state.taskListSignature)return;
+  state.taskListSignature=signature;
+  const filter=$("history-status"),selected=filter.value;
+  filter.replaceChildren();
+  for(const code of new Set(["",...statuses,selected])){
+    const option=el("option",statusLabels[code]||code||"全部状态");
+    option.value=code;filter.append(option);
+  }
+  filter.value=selected;
+  const container=$("agent-task-list");container.replaceChildren();
+  if(!tasks.length)container.append(el("p",historyView.q||historyView.status?"没有匹配的任务。":"尚无协作任务。","muted small"));
+  for(const item of tasks){
+    const id=item.proposal_id,when=item.updated_at.replace("T"," ").slice(0,16),short=id.slice(0,8);
+    const row=el("div",undefined,"history-row"),open=el("button"),edit=el("button","别名","text-button");
+    open.type=edit.type="button";open.title=id;
+    if(item.alias)open.append(el("strong",item.alias));
+    open.append(el("span",when+" · "+short),el("span",(statusLabels[item.status]||item.status)+(item.reusable?" · 可检查复用":" · 暂不可复用"),item.reusable?"history-ready":"muted"));
+    open.addEventListener("click",()=>task(()=>openAgentTask(item)));
+    edit.setAttribute("aria-label","编辑本机别名 "+short);
+    edit.addEventListener("click",()=>{
+      historyView.editing=id;
+      $("history-alias-label").textContent="本机别名 · "+short;
+      $("history-alias-form").hidden=false;
+      $("history-alias").value=item.alias;
+      $("history-alias").focus();
+    });
+    row.append(open,edit);container.append(row);
+  }
+}
+async function openAgentTask(item){
+  const record=await api("/api/agent/tasks/"+encodeURIComponent(item.proposal_id));
+  const snapshot={revision:state.revision,name:"历史协作任务",spec:null,historical:true};
+  if(["AWAITING_INTERNAL_PROPOSAL","AWAITING_PUBLICATION_APPROVAL","PUBLISHED","CANDIDATE_READY"].includes(record.status)){
+    let saved=null;try{saved=JSON.parse(sessionStorage.getItem("agent-context-"+record.proposal_id));}catch(_){}
+    Object.assign(snapshot,saved||{},{historical:false});
+  }
+  renderAgent(record,snapshot);
+  if(record.result)renderResult(record.result,{name:"历史协作任务"});
+  agentStatus(snapshot.historical?"已读取保存的协作任务，没有再次生成或执行。":"已恢复待处理任务，继续使用此任务原有的输入快照。");
+  $("agent-proposal").scrollIntoView({block:"nearest"});
 }
 
+function canCheckReuse(record){
+  return !!record?.candidate_sha256&&["EXECUTED_UNVERIFIED","INTERPRETED_UNVERIFIED"].includes(record.status)
+    &&record.result?.status==="EXECUTED_UNVERIFIED"&&(!record.public_test||record.public_test.status==="PASSED")
+    &&!taskBlocked(record)&&!lifecycleActive(record);
+}
+function clearReuseCheck(){
+  if(state.agentTask)state.agentTask.reuseChecked=null;
+  $("agent-reuse").hidden=true;
+  $("reuse-report").replaceChildren();
+}
+function renderReuseCheck(report,dataset){
+  const messages={missing_declared_column:"缺失字段",dtype_mismatch:"类型不匹配",
+    dtype_widening:"类型拓宽，需新建任务",unknown_enum_value:"出现未见过的枚举值",extra_column:"旧版整表不接受新增字段"};
+  const box=$("reuse-report"),table=el("table"),head=el("thead"),body=el("tbody"),header=el("tr");
+  const summary="「"+dataset.name+"」 · "+(report.legacy?"旧版整表":"原程序所需字段")+" · "+
+    (!report.compatible?"暂不能复用，请调整表格或创建新任务。":report.execution_authorized?"可以复用，确认后将在本机执行原程序。":"字段兼容，尚未授权执行。");
+  box.replaceChildren(el("p",summary,report.compatible?"history-ready":"inline-warning"));
+  if(!report.execution_authorized)box.append(el("p","本次会话缺少合成数据执行授权。请在「配置内部与外部连接」中重新核准外侧连接与合成数据范围，再检查复用。","inline-warning"));
+  for(const label of ["字段","预期类型","当前类型","检查结果"]){
+    const th=el("th",label);th.scope="col";header.append(th);
+  }
+  head.append(header);
+  for(const field of report.fields){
+    const row=el("tr");
+    row.append(el("td",field.column),el("td",field.expected||"—"),el("td",field.actual||"—"),
+      el("td",field.issue?(messages[field.issue]||"不兼容"):"匹配",field.issue?"reuse-error":""));
+    body.append(row);
+  }
+  table.append(head,body);box.append(table);
+  if(report.ignored_columns.length)box.append(el("p","执行时忽略额外字段："+report.ignored_columns.join("、"),"muted small"));
+}
+$("agent-reuse-check").addEventListener("click",()=>task(async()=>{
+  clearReuseCheck();
+  const entry=state.agentTask,dataset=state.dataset,revision=state.revision;
+  const box=$("reuse-report");
+  if(!canCheckReuse(entry?.record)||!dataset){
+    box.append(el("p","请选择已成功执行的任务并导入本次合成数据。","inline-warning"));return;
+  }
+  const request={proposal_id:entry.record.proposal_id,dataset_id:dataset.dataset_id};
+  const current=()=>state.agentTask===entry&&state.revision===revision&&state.dataset===dataset;
+  try{
+    const report=await api("/api/agent/reuse-check",request);
+    if(!current()||report.proposal_id!==request.proposal_id||report.dataset_id!==request.dataset_id)return;
+    renderReuseCheck(report,dataset);
+    if(report.compatible===true&&report.execution_authorized===true&&canCheckReuse(entry.record)){
+      entry.reuseChecked={request,revision};
+      $("agent-reuse").hidden=false;
+    }
+  }catch(error){
+    if(current())box.replaceChildren(el("p",error.message,"inline-warning"));
+  }
+}));
 $("agent-reuse").addEventListener("click",()=>task(async()=>{
-  const entry=state.agentTask;if(!entry?.record?.candidate_sha256||!state.dataset)throw new Error("先读取已成功执行的协作任务，并导入本次合成数据。");
+  const entry=state.agentTask,checked=entry?.reuseChecked;
+  if(!checked||!canCheckReuse(entry.record)||checked.revision!==state.revision||
+      checked.request.dataset_id!==state.dataset?.dataset_id||checked.request.proposal_id!==entry.record.proposal_id){
+    clearReuseCheck();throw new Error("请先检查当前任务和数据能否复用。");
+  }
+  clearReuseCheck();
   const snapshot={dataset_id:state.dataset.dataset_id,name:state.dataset.name,revision:state.revision,spec:null};
-  agentStatus("正在检查新输入是否兼容，并复用所示原始程序；不会请求外部重新生成。");
-  try{const record=await api("/api/agent/reuse",{proposal_id:entry.record.proposal_id,dataset_id:snapshot.dataset_id});
-    if(snapshot.revision!==state.revision)return;renderAgent(record,snapshot);if(record.result)renderResult(record.result,null,snapshot);await refreshAgentTasks();updateBudget((await api("/api/agent/readiness")).token_budget);
+  agentStatus("正在重新核对输入并执行原程序，不调用模型。");
+  try{const record=await api("/api/agent/reuse",checked.request);
+    if(state.agentTask!==entry||snapshot.revision!==state.revision||snapshot.dataset_id!==state.dataset?.dataset_id)return;
+    renderAgent(record,snapshot);if(record.result)renderResult(record.result,null,snapshot);await refreshAgentTasks();
     agentStatus(record.result?.status==="EXECUTED_UNVERIFIED"?"原始程序已在新数据上执行。未重新生成程序，也未请求模型解释。":"复用执行未成功；保留本次状态及原始任务。",record.result?.status!=="EXECUTED_UNVERIFIED");
   }catch(error){agentStatus(error.message,true);throw error;}
 }));
