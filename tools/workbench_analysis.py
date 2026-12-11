@@ -91,7 +91,14 @@ def check_saved_plans(frame, specs):
                               message='方案已移除或无法读取，请刷新列表。'))
             continue
         try:
-            _validate_plan(frame, spec)
+            plan = _validate_plan(frame, spec)
+            # Match the editor's Number.isSafeInteger check without changing
+            # validation of past executions or the numeric engine contract.
+            for filt in plan['filters']:
+                column, value = filt['column'], filt['value']
+                if str(frame[column].dtype) == 'int64':
+                    _require(abs(value) < 2**53 and int(value) == value, 'unsafe_integer_filter',
+                             '「' + column + '」需要浏览器可精确表示的整数筛选值。')
         except WorkbenchError as error:
             items.append(dict(id=key, compatible=False, code=error.code, message=error.message))
         else:
@@ -101,7 +108,9 @@ def check_saved_plans(frame, specs):
 
 def _require_column(frame, column, purpose, code):
     _require(type(column) is str, code, purpose + '需要有效的列名。')
-    _require(column in frame, code, '缺少' + purpose + '列「' + column[:128] + '」。')
+    if column not in frame:
+        label = column[:128].encode('utf-8', 'replace').decode('utf-8')
+        raise WorkbenchError(code, '缺少' + purpose + '列「' + label + '」。')
 
 
 @_guarded

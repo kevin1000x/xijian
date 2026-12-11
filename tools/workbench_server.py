@@ -888,10 +888,14 @@ class Store:
             if _id(item['id']) != path.stem or not isinstance(item['name'], str):
                 return None
             if kind == 'plans':
-                return {k: item[k] for k in ('id', 'name', 'spec')}
-            if not all(isinstance(item[k], str) for k in ('created_at', 'status')):
-                return None
-            return {k: item[k] for k in ('id', 'name', 'created_at', 'status')}
+                fields = ('id', 'name', 'spec')
+            else:
+                if not all(isinstance(item[k], str) for k in ('created_at', 'status')):
+                    return None
+                fields = ('id', 'name', 'created_at', 'status')
+            saved = {k: item[k] for k in fields}
+            _bytes(saved)  # One damaged string must not prevent sending the entire page.
+            return saved
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
             return None
 

@@ -76,3 +76,34 @@ def test_check_only_accepts_a_page_of_distinct_local_plan_ids(tmp_path):
         error = call('/api/plans/check', dict(dataset_id=str(uuid.uuid4()), plan_ids=[valid]), expected=400)
         assert error['error']['code'] == 'dataset_missing'
     assert not store.confirmations
+
+
+def test_check_respects_browser_integer_limits_without_changing_engine_rules(tmp_path):
+    store = Store(tmp_path)
+    source = store.import_table({'text': '金额\n1.25'})['dataset_id']
+    target = store.import_table({'text': '金额\n5'})['dataset_id']
+    ids = [save(store, source, filters=[dict(column='金额', op='gt', value=value)])
+           for value in (1.5, 2.0, 2**53 - 1, 2**53)]
+    with gui(store) as call:
+        items = call('/api/plans/check', dict(dataset_id=target, plan_ids=ids))['items']
+        assert [row['compatible'] for row in items] == [False, True, True, False]
+        assert '金额' in items[0]['message'] and '整数' in items[0]['message']
+        assert call('/api/plans/check', dict(dataset_id=source, plan_ids=ids[:1]))['items'][0]['compatible']
+    _, frame = store.datasets[target]
+    original = next(plan['spec'] for plan in store.plans() if plan['id'] == ids[0])
+    assert analysis.validate_spec(frame, original) == original
+
+
+def test_bad_unicode_in_one_saved_plan_cannot_block_the_list_or_check(tmp_path):
+    store = Store(tmp_path)
+    dataset = store.import_table({'text': '金额\n5'})['dataset_id']
+    valid = save(store, dataset)
+    broken = save(store, dataset)
+    path = tmp_path / 'plans' / (broken + '.json')
+    value = json.loads(path.read_bytes())
+    value['spec']['group_by'] = ['\ud800']
+    path.write_text(json.dumps(value))
+    with gui(store) as call:
+        items = call('/api/plans/check', dict(dataset_id=dataset, plan_ids=[broken, valid]))['items']
+        assert [row['compatible'] for row in items] == [False, True]
+        assert [row['id'] for row in call('/api/bootstrap')['plans']] == [valid]
