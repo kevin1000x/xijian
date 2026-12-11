@@ -52,6 +52,23 @@ def test_filter_groups_count_numeric_changes_separately_from_absent_rows_and_nul
     assert not count['changed']
 
 
+def test_agent_number_column_preserves_unit_changes_next_to_large_floats():
+    from tools.workbench_comparison import agent_comparison, export_view
+    from tools.workbench_server import _wire, export_csv
+
+    value = 2**60
+    before = table([('N', value + 1), ('S', float(value)), ('E', 3.5)])
+    after = table([('N', float(value)), ('S', value + 1), ('E', 2)])
+    before['columns'][1]['type'] = after['columns'][1]['type'] = 'number'
+    result = agent_comparison(agent_pair(before, after), 'B', 'A', 'new', ['g0'])
+    assert [row['delta0'] for row in result['rows']] == [-1, 1, -1.5]
+    assert _wire(result)['rows'][0]['after0'] == str(value)
+    assert result['row_groups'][0]['up'] == [1]
+    assert result['row_groups'][0]['down'] == [0, 2]
+    down = export_view(result, dict(metric=0, group='down'))
+    assert f'N,两期都有,{value + 1},{value},-1' in export_csv(down).decode('utf-8-sig')
+
+
 def test_filtered_csv_uses_only_selected_metric_and_server_verified_rows(tmp_path, monkeypatch):
     from contextlib import nullcontext
     from test_workbench_history import gui

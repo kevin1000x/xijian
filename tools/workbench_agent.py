@@ -367,8 +367,6 @@ class AgentWorkbench:
             run = self.root / 'runs' / _id(record['run_id'])
             if not (run / 'manifest.json').is_file() or not (self._path(key) / 'candidate.py').is_file():
                 return False
-            if record.get('parent_id') and getattr(self, 'lifecycle', None):
-                self.lifecycle.guard(key)  # Includes cancellation of an ancestor.
             # A public test may have been requested after the original execution.
             # Read its terminal status without recovering the ledger during polls.
             path = self.root / 'claims' / ('public-test-' + key + '.json')
@@ -380,7 +378,12 @@ class AgentWorkbench:
                     claim['bundle_sha256'] != record['bundle_sha256']):
                 return False
             run_id = _id(claim['run_id'])
-            terminal = storage._json(self.root / 'public-tests' / run_id / 'ledger' / 'terminal.json')
+            root = self.root / 'public-tests' / run_id
+            manifest = storage._json(root / 'manifest.json')
+            if (manifest['task'] != analysis.PUBLIC_AGENT_TASK or
+                    any(manifest[k] != claim[k] for k in ('owner_id', 'run_id', 'candidate_sha256', 'bundle_sha256'))):
+                return False
+            terminal = storage._json(root / 'ledger' / 'terminal.json')
             return (terminal['kind'] == 'terminal' and terminal['ledger_id'] == 'synthetic-' + run_id
                     and terminal['status'] == 'SUCCESS')
         except (OSError, ValueError, TypeError, KeyError, RecursionError, storage.WorkflowError):
@@ -403,26 +406,47 @@ class AgentWorkbench:
         updated = (record.get('events') or [{}])[-1].get('at')
         if type(updated) is not str or not re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d', updated):
             updated = time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(modified / 1e9))
-        return modified, dict(proposal_id=key, alias=self._alias(key), updated_at=updated,
-                              status=current, reusable=self._history_reusable(record, current))
+        item = dict(proposal_id=key, alias=self._alias(key), updated_at=updated,
+                    status=current, reusable=self._history_reusable(record, current))
+        return modified, item, record.get('parent_id')
+
+    @staticmethod
+    def _history_lineage_available(key, parents):
+        # Use this request's lifecycle snapshot for hints only. A missing,
+        # cancelled or unreadable ancestor breaks the chain. Match _load's bound.
+        for _ in range(64):
+            if not isinstance(key, str) or key not in parents:
+                return False
+            key = parents[key]
+            if key is None:
+                return True
+        return False
 
     def gui_history(self, query='', status='', page=1, *, reusable=False):
         """Local display only. MCP keeps its own bounded, authorized projection."""
         require(page >= 1 and len(query) <= 80 and len(status) <= 64,
                 'invalid_history_filter', '请检查任务关键词、状态和页码。')
-        matches, statuses, unreadable = [], set(), 0
+        candidates, parents, statuses, unreadable = [], {}, set(), 0
         keyword = query.strip().casefold()
         for path in (self.root / 'tasks').glob('*/record.json'):
             try:
-                modified, item = self._history_item(path)
+                modified, item, parent = self._history_item(path)
             except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, storage.WorkflowError):
                 unreadable += 1
                 continue
             statuses.add(item['status'])
+            key = item['proposal_id']
+            if item['status'] != 'CANCELLED':
+                parents[key] = parent
             if (status and status != item['status']) or (reusable and not item['reusable']):
                 continue
-            key = item['proposal_id']
             if keyword in key or keyword in item['alias'].casefold():
+                candidates.append((modified, key, item))
+        matches = []
+        for modified, key, item in candidates:
+            if item['reusable']:
+                item['reusable'] = self._history_lineage_available(key, parents)
+            if not reusable or item['reusable']:
                 matches.append((modified, key, item))
         matches.sort(reverse=True)
         size = 20

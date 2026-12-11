@@ -1,4 +1,5 @@
 """Local-only comparison of verified run records. No execution or provider calls."""
+from fractions import Fraction
 import json
 import math
 import uuid
@@ -130,13 +131,27 @@ def _index(rows, keys):
     return indexed
 
 
-def _delta(before, after):
+def _metric_values(before, after):
     if before is None or after is None:
-        return None
-    change = after - before
+        return before, after, None
+    # Agent "number" results may mix integers and floats. An implicit float
+    # conversion can erase a unit change above 2**53, even before JSON encoding.
+    if type(before) is not type(after):
+        if isinstance(before, float) and before.is_integer():
+            before = int(before)
+        if isinstance(after, float) and after.is_integer():
+            after = int(after)
+    if type(before) is type(after):
+        change = after - before
+    else:
+        # Only a fractional float and an integer remain. Subtract before rounding.
+        try:
+            change = float(Fraction(after) - Fraction(before))
+        except OverflowError:
+            raise WorkbenchError('difference_overflow', '变化额超出可表示的数值范围。') from None
     if isinstance(change, float) and not math.isfinite(change):
         raise WorkbenchError('difference_overflow', '变化额超出可表示的数值范围。')
-    return change
+    return before, after, change
 
 
 def export_view(result, view):
@@ -153,7 +168,7 @@ def export_view(result, view):
         if indices is None:
             raise WorkbenchError('invalid_view', '请重新选择指标和变化类型。')
         rows = [rows[index] for index in indices]
-    columns = [column for column in result['columns'] if column.get('metric', metric) == metric]
+    columns = [column for column in result['columns'] if 'metric' not in column or column['metric'] == metric]
     return {'status': result['status'], 'columns': columns, 'rows': rows}
 
 
@@ -189,20 +204,19 @@ def compare_tables(previous, current, keys):
         presence = 'new' if group not in old else 'old' if group not in new else 'both'
         row['presence'] = {'new': '仅本期', 'old': '仅上期', 'both': '两期都有'}[presence]
         for i, metric in enumerate(metrics):
-            before = old.get(group, {}).get(metric['key'])
-            after = new.get(group, {}).get(metric['key'])
+            before, after, delta = _metric_values(old.get(group, {}).get(metric['key']),
+                                                  new.get(group, {}).get(metric['key']))
             row['before%d' % i] = before
             row['after%d' % i] = after
-            delta = _delta(before, after)
             row['delta%d' % i] = delta
             bucket = presence
             if presence == 'both':
                 if delta is None:
                     bucket = 'missing'
-                elif delta == 0:
+                elif after == before:
                     bucket = 'same'
                 else:
-                    bucket = 'up' if delta > 0 else 'down'
+                    bucket = 'up' if after > before else 'down'
                     row_groups[i]['changed'].append(len(rows))
             row_groups[i][bucket].append(len(rows))
         rows.append(row)

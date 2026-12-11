@@ -179,6 +179,7 @@ def test_reusable_filter_finds_older_success_before_paging_and_composes_with_sea
 
 
 def test_history_checks_public_receipts_without_recovering_runs(tmp_path, local_worker, monkeypatch):
+    from tools.workbench_analysis import PUBLIC_AGENT_TASK
     from tools.workbench_agent import storage
 
     store = Store(tmp_path, agent_internal=InternalDouble(), agent_external=ExternalDouble())
@@ -186,7 +187,7 @@ def test_history_checks_public_receipts_without_recovering_runs(tmp_path, local_
     keys = {}
     # Public testing can happen after a successful private execution. Simulate
     # the saved claim and terminal receipt, including an unfinished attempt.
-    for outcome in ['SUCCESS', 'FAILED', 'UNKNOWN', 'FOREIGN']:
+    for outcome in ['SUCCESS', 'FAILED', 'UNKNOWN', 'FOREIGN', 'NO_MANIFEST', 'OTHER_TASK']:
         key = execute(store, draft(store, data['dataset_id']))
         keys[outcome] = key
         task = store.agent.get(key)
@@ -198,6 +199,12 @@ def test_history_checks_public_receipts_without_recovering_runs(tmp_path, local_
         if outcome != 'UNKNOWN':
             ledger = root / 'public-tests' / run_id / 'ledger'
             ledger.mkdir(parents=True)
+            if outcome != 'NO_MANIFEST':
+                manifest = dict(claim, task=PUBLIC_AGENT_TASK)
+                del manifest['proposal_id']
+                if outcome == 'OTHER_TASK':
+                    manifest['owner_id'] = str(uuid.uuid4())
+                (ledger.parent / 'manifest.json').write_bytes(storage._bytes(manifest))
             owner = str(uuid.uuid4()) if outcome == 'FOREIGN' else run_id
             terminal = dict(kind='terminal', ledger_id='synthetic-' + owner, version=1,
                             prev='0' * 64, status='FAILED' if outcome == 'FAILED' else 'SUCCESS')
@@ -210,7 +217,7 @@ def test_history_checks_public_receipts_without_recovering_runs(tmp_path, local_
     monkeypatch.setattr('tools.workbench_analysis._recover_agent_locked', unexpected_recovery)
     with gui(Store(tmp_path)) as call:
         rows = call('history')['tasks']
-        assert len(rows) == 4
+        assert len(rows) == len(keys)
         assert [item['proposal_id'] for item in rows if item['reusable']] == [keys['SUCCESS']]
         assert call('history?reusable=1')['total'] == 1
 
@@ -228,6 +235,27 @@ def test_active_unknown_and_cancelled_tasks_never_match_reuse_filter(tmp_path, l
         assert call('history?reusable=1')['total'] == 0
         call('cancel-task', {'proposal_id': key})
         assert call('history?reusable=1')['total'] == 0
+
+
+def test_history_reads_each_lifecycle_once_per_request_for_a_reuse_chain(tmp_path, local_worker, monkeypatch):
+    store = Store(tmp_path, agent_internal=InternalDouble(), agent_external=ExternalDouble())
+    data = store.import_table({'text': 'PRIVATE_AMOUNT_X\n8'})
+    root = key = execute(store, draft(store, data['dataset_id']))
+    with gui(store) as call:
+        for _ in range(5):
+            key = call('reuse', {'proposal_id': key, 'dataset_id': data['dataset_id']})['proposal_id']
+        reads = []
+        view = store.lifecycle.view
+
+        def observe(task_id):
+            reads.append(task_id)
+            return view(task_id)
+
+        monkeypatch.setattr(store.lifecycle, 'view', observe)
+        assert call('history?reusable=1')['total'] == 6
+        assert len(reads) == 6
+        call('cancel-task', {'proposal_id': root})
+        assert call('history?reusable=1&q=' + key)['total'] == 0
 
 
 def test_reuse_hint_excludes_missing_evidence_and_cancelled_lineage(tmp_path, local_worker):
