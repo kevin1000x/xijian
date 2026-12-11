@@ -52,6 +52,7 @@ function search(value) {
   context.resetComparison({source:"local_deterministic", run_id:"new"}, true);
   await context.loadComparison();
   assert.deepEqual(regions(), ["A", "B", "C", "D"]);
+  assert.equal($("compare-previous-search").hidden, true, "a single baseline needs no search");
   change("compare-sort", "absolute");
   assert.deepEqual(regions(), ["C", "A", "D", "B"]);
   $("compare-filters").children.find(button=>button.dataset.group==="up").handlers.click();
@@ -131,7 +132,72 @@ function search(value) {
   assert.equal($("compare-pages").hidden, true);
   console.log("GUI comparison ordering and selected/export-all requests passed");
   await testLargeTable();
+  await testBaselineSearch();
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+async function testBaselineSearch() {
+  diff.choices = [
+    {id:"recent", name:"本地月报", created_at:"2026-05-31"},
+    {id:"earlier", name:"Q1 Archive", created_at:"2026-03-31"},
+    {id:"other", name:"其他报表", created_at:"2026-02-28"},
+  ];
+  diff.previous_run_id = "recent";
+  context.resetComparison({source:"local_deterministic", run_id:"current"}, true);
+  await context.loadComparison();
+  const select = $("compare-previous"), query = $("compare-previous-query");
+  const options = () => select.children.map(item => item.value);
+  function filter(text) {
+    query.value = text;
+    query.handlers.input();
+  }
+  assert.equal($("compare-previous-search").hidden, false);
+  search("东");
+  $("compare-next").handlers.click();
+  const initialRows = regions(), before = requests.length;
+  filter(" aRchiVe ");
+  assert.deepEqual(options(), ["recent", "earlier"]);
+  assert.equal(select.value, "recent");
+  assert.match($("compare-previous-count").textContent, /匹配 1.*当前/);
+  filter("2026-02");
+  assert.deepEqual(options(), ["recent", "other"]);
+  filter("recent");
+  assert.deepEqual(options(), ["recent"], "matching excludes the internal ID");
+  assert.match($("compare-previous-count").textContent, /没有匹配.*当前/);
+  assert.equal(requests.length, before);
+  assert.deepEqual(regions(), initialRows, "filtering baselines preserves the current table page");
+  await $("compare-export-view").handlers.click();
+  assert.deepEqual(requests.at(-1).body, {run_id:"current", previous_run_id:"recent",
+    view:{metric:0, group:"all", sort:"original", query:"东"}});
+  $("compare-previous-clear").handlers.click();
+  assert.equal(query.value, "");
+  assert.equal(select.value, "recent");
+  assert.deepEqual(options(), ["recent", "earlier", "other"]);
+  assert.equal(requests.length, before + 1);
+
+  filter("2026-03");
+  diff.previous_run_id = "earlier";
+  change("compare-previous", "earlier");
+  filter("其他");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests.at(-1).body, {run_id:"current", previous_run_id:"earlier"});
+  assert.equal(requests.length, before + 2);
+  assert.equal(query.value, "其他", "a pending comparison cannot overwrite a new query");
+  assert.equal(select.value, "earlier");
+  assert.deepEqual(options(), ["earlier", "other"]);
+  assert.equal($("compare-query").value, "");
+
+  diff.needs_previous = "类型不一致";
+  await context.loadComparison();
+  filter("月报");
+  assert.deepEqual(options(), ["earlier", "recent"], "another baseline remains available after an error");
+  assert.equal($("compare-export").hidden, true);
+  context.resetComparison({source:"local_deterministic", run_id:"newer"}, true);
+  assert.equal(query.value, "");
+  assert.equal($("compare-previous-search").hidden, true);
+  assert.equal($("compare-previous-count").textContent, "");
+  assert.deepEqual(options(), []);
+  console.log("GUI baseline name/date filters, stable selection, pending loads and resets passed");
+}
 
 async function testLargeTable() {
   const indices = Array.from({length:213}, (_, i) => i);

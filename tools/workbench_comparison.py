@@ -2,6 +2,7 @@
 from fractions import Fraction
 import json
 import math
+import stat
 import uuid
 
 from tools import workbench_analysis as analysis
@@ -33,13 +34,21 @@ def _matching_runs(root, run_id, plan):
     candidates = []
     for path in (root / 'metadata').glob('*.json'):
         try:
-            if path.stat().st_size > 128 * 1024 or str(uuid.UUID(path.stem)) != path.stem:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 128 * 1024:
+                continue
+            if str(uuid.UUID(path.stem)) != path.stem:
                 continue
             item = json.loads(path.read_bytes())
             if (item['id'] == path.stem and item['status'] == 'EXECUTED_UNVERIFIED'
                     and _plan_signature(item['spec']) == shape):
-                candidates.append((str(item['created_at']), path.stat().st_mtime_ns,
-                                   path.stem, str(item['name'])))
+                stamp, name = item['created_at'], item['name']
+                if not isinstance(stamp, str) or not isinstance(name, str):
+                    continue
+                # Reject a damaged label here, before it can break the whole JSON response.
+                stamp.encode('utf-8')
+                name.encode('utf-8')
+                candidates.append((stamp, info.st_mtime_ns, path.stem, name))
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
             continue
     candidates.sort(reverse=True)

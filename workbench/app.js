@@ -358,11 +358,35 @@ function resetComparison(result, successful) {
     request.proposal_id = record.proposal_id;
     request.previous_proposal_id = record.parent_id;
   }
-  comparison = {request, loading: false, data: null};
-  $("compare-previous-label").hidden = true;
+  comparison = {request, loading: false, data: null, choices: []};
+  renderPreviousChoices();
   $("compare-keys").hidden = true;
   $("compare-key-list").replaceChildren();
   clearDifferences("");
+}
+
+function renderPreviousChoices() {
+  const {choices, request: {previous_run_id}} = comparison;
+  const select = $("compare-previous"), input = $("compare-previous-query");
+  $("compare-previous-label").hidden = !choices.length;
+  $("compare-previous-search").hidden = choices.length < 2;
+  if (choices.length < 2) input.value = "";
+  const query = input.value.trim().toLowerCase();
+  const matches = query ? choices.filter(run =>
+    run.name.toLowerCase().includes(query) || run.created_at.toLowerCase().includes(query)) : choices;
+
+  // Keep the actual baseline selected even when it falls outside the search.
+  const current = choices.find(run => run.id === previous_run_id);
+  const pinned = current && !matches.includes(current);
+  const label = run => run.name + " · " + run.created_at + " · " + run.id.slice(0, 8);
+  select.replaceChildren();
+  if (pinned) select.append(new Option("当前 · " + label(current), current.id));
+  for (const run of matches) select.append(new Option(label(run), run.id));
+  select.value = previous_run_id || "";
+  select.title = current ? label(current) : "";
+  $("compare-previous-clear").hidden = !input.value;
+  const summary = matches.length ? "匹配 " + matches.length + " 条" : "没有匹配的上期记录";
+  $("compare-previous-count").textContent = query ? summary + (pinned ? "，已保留当前选择" : "") : "";
 }
 
 function clearDifferences(note) {
@@ -498,12 +522,9 @@ async function loadComparison() {
       return;
     }
     if (data.choices) {
-      const select = $("compare-previous");
-      select.replaceChildren(...data.choices.map(run =>
-        new Option(run.name + " · " + run.created_at + " · " + run.id.slice(0, 8), run.id)));
-      select.value = data.previous_run_id;
-      view.request = {...view.request, previous_run_id: select.value};
-      $("compare-previous-label").hidden = false;
+      view.choices = data.choices;
+      view.request = {...view.request, previous_run_id: data.previous_run_id};
+      renderPreviousChoices();
       if (data.needs_previous) {
         clearDifferences(data.needs_previous + " 请切换上期结果。");
         return;
@@ -528,8 +549,15 @@ async function loadComparison() {
   }
 }
 
+$("compare-previous-query").addEventListener("input", renderPreviousChoices);
+$("compare-previous-clear").addEventListener("click", () => {
+  $("compare-previous-query").value = "";
+  renderPreviousChoices();
+  $("compare-previous-query").focus();
+});
 $("compare-previous").addEventListener("change", event => {
   comparison.request = {...comparison.request, previous_run_id: event.target.value};
+  renderPreviousChoices();
   loadComparison();
 });
 $("compare-metric").addEventListener("change", selectComparisonMetric);

@@ -242,6 +242,13 @@
         <div id="table-panel" role="tabpanel" aria-labelledby="table-tab"><div id="result-table" class="table-scroll" tabindex="0" aria-label="分析结果表，可横向滚动"></div></div>
         <div id="chart-panel" role="tabpanel" aria-labelledby="chart-tab" hidden><label class="chart-picker">图表指标<select id="chart-metric"></select></label><div id="chart" class="bar-chart"></div><p id="chart-note" class="muted small"></p></div>
         <div id="compare-panel" role="tabpanel" aria-labelledby="compare-tab" hidden>
+          <div id="compare-previous-search" hidden>
+            <label for="compare-previous-query">查找上期</label>
+            <input id="compare-previous-query" type="search" maxlength="200" autocomplete="off"
+                   placeholder="按名称或日期，如 2026-01" aria-controls="compare-previous">
+            <button id="compare-previous-clear" type="button" class="text-button" aria-label="清除上期查找" hidden>清除</button>
+            <span id="compare-previous-count" class="muted small" role="status"></span>
+          </div>
           <div class="compare-controls">
             <label id="compare-previous-label" hidden>上期结果<select id="compare-previous"></select></label>
             <label id="compare-metric-label" hidden>指标<select id="compare-metric"></select></label>

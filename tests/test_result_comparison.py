@@ -149,6 +149,40 @@ def test_local_compare_selects_last_matching_plan_and_checks_persisted_plan(tmp_
     assert compare.local_comparison(tmp_path, current, previous)['rows'][0]['delta0'] == 20
 
 
+def test_local_choices_isolate_damaged_metadata_from_valid_results(tmp_path, monkeypatch):
+    from test_workbench_analysis import spec
+    from tools.workbench_comparison import local_comparison
+    from tools.workbench_server import _bytes
+
+    folder = tmp_path / 'metadata'
+    folder.mkdir()
+    plan = spec()
+
+    def add(name, stamp, link=False):
+        key = str(uuid.uuid4())
+        meta = dict(id=key, name=name, created_at=stamp, spec=plan, status='EXECUTED_UNVERIFIED')
+        path = folder / (key + '.json')
+        if link:
+            path.symlink_to(tmp_path / 'outside.json')
+        path.write_text(json.dumps(meta), encoding='utf-8')
+        return key
+
+    old = add('上期', '2026-01-01')
+    current = add('本期', '2026-01-03')
+    add('\ud800', '2026-01-02')
+    add('坏时间', '2026-01-02\udfff')
+    add(12, '2026-01-02')
+    add('非文本时间', 1)
+    if os.name != 'nt':
+        add('外部记录', '2026-01-02', link=True)
+    monkeypatch.setattr(analysis, 'recover_with_spec',
+                        lambda path: (dict(table([('East', 20)]), run_id=path.name), plan))
+    result = local_comparison(tmp_path, current)
+    assert _bytes(result)
+    assert result['choices'] == [dict(id=old, name='上期', created_at='2026-01-01')]
+    assert result['previous_run_id'] == old
+
+
 class SavedTasks(dict):
     def get(self, key, *, require_run):
         assert require_run
