@@ -94,6 +94,20 @@ flowchart LR
 
 ## 源码与开发
 
+### 浏览器回归检查
+
+在已有 Python 测试依赖的独立环境里安装 Playwright 后，从仓库根目录运行下列命令。已有 Chromium 时可用环境变量 `XIJIAN_CHROMIUM` 指向可执行文件，跳过浏览器安装。
+
+```powershell
+python -m pip install playwright
+python -m playwright install chromium
+python -m pytest -q tests/browser_saved_workbench.py
+```
+
+这组检查显式运行，常规 pytest 不需要浏览器。它打开本机回环工作台，用临时目录验证换表预检、分组查找、翻页和两种 CSV 下载。历史结果来自合成记录，非 Windows 环境使用单进程文件锁替身。本项不调用模型或执行分析程序，Windows 原生隔离和真实账本恢复需要另行验证。
+
+### 环境与源码包
+
 公开源码、测试与示例的文件清单见 [source-allowlist.json](source-allowlist.json)。项目源码采用 MIT 许可证，第三方组件适用各自许可。
 
 已验证的开发环境为 Windows x64、Python 3.8.5、NumPy 1.24.4、pandas 2.0.3、openpyxl 3.1.5 和 pytest 7.4.4。桌面窗口还需要 pywebview 6.2.1、pythonnet 3.0.5、clr_loader 0.2.10 及其依赖，以及 Edge WebView2 Runtime。源码模式下，新候选执行另依赖指定 dev.3 Windows 发行运行时及匹配的清单。该依赖不随源码 ZIP 提供。需要直接试用隔离执行时，请使用本版自带运行时的 Windows 包。
